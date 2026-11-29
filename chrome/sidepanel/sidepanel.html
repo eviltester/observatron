@@ -19,6 +19,7 @@
         <button id="notes-tab" type="button" role="tab" aria-selected="false" aria-controls="notes-panel" tabindex="-1">Notes</button>
         <button id="tools-tab" type="button" role="tab" aria-selected="false" aria-controls="tools-panel" tabindex="-1">Tools</button>
         <button id="monitors-tab" type="button" role="tab" aria-selected="false" aria-controls="monitors-panel" tabindex="-1">Monitors<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        <button id="report-tab" type="button" role="tab" aria-selected="false" aria-controls="report-panel" tabindex="-1">Report</button>
         <button id="options-tab" type="button" role="tab" aria-selected="false" aria-controls="options-container" tabindex="-1">Options</button>
     </div>
 
@@ -383,6 +384,35 @@
     <div id="notes-panel" role="tabpanel" aria-labelledby="notes-tab" tabindex="0" hidden></div>
     <div id="tools-panel" role="tabpanel" aria-labelledby="tools-tab" tabindex="0" hidden></div>
     <div id="monitors-panel" role="tabpanel" aria-labelledby="monitors-tab" tabindex="0" hidden></div>
+    <div id="report-panel" role="tabpanel" aria-labelledby="report-tab" tabindex="0" hidden>
+        <div class="session-report-controls">
+            <div class="control-row">
+                <label for="report-session">Session</label>
+                <select id="report-session"></select>
+            </div>
+            <p id="report-empty" hidden>Start a session or save a note to build a report.</p>
+            <div id="report-settings" hidden>
+                <details id="report-note-picker">
+                    <summary id="report-selection-count">Notes in report</summary>
+                    <label><input type="checkbox" id="report-select-notes">Include all notes</label>
+                    <ul id="report-note-list"></ul>
+                </details>
+                <div id="report-screenshot-controls" class="control-row">
+                    <button id="authorize-report-screenshot-folder" type="button" disabled>Authorize Screenshot Folder</button>
+                    <button id="change-report-screenshot-folder" type="button" hidden>Change Folder</button>
+                    <span id="report-screenshot-status" role="status"></span>
+                </div>
+                <label for="report-outcome">Session outcome (optional)</label>
+                <textarea id="report-outcome" rows="3"></textarea>
+                <div class="control-row session-report-exports">
+                    <button id="export-report-markdown" type="button">Export Markdown</button>
+                    <button id="export-report-html" type="button">Export HTML</button>
+                </div>
+                <p id="report-download-status" role="status"></p>
+            </div>
+        </div>
+        <div id="report-preview"></div>
+    </div>
     <div id="options-container" role="tabpanel" aria-labelledby="options-tab" tabindex="0" data-save-on-leave hidden></div>
     <dialog id="monitor-note-dialog" aria-labelledby="note-editor-heading"></dialog>
 
@@ -395,6 +425,7 @@
        <script src="monitor-tabs.js"></script>
        <script src="region_screenshot.js"></script>
        <script src="sidepanel.js"></script>
+       <script src="session_report.js"></script>
        <script src="../javascript/geometry_utils.js"></script>
        <script src="region_recording.js"></script>
        <script src="../javascript/accessibility_scan.js"></script>

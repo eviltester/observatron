@@ -4,6 +4,8 @@ Observatron is a Chrome extension for gathering evidence while you explore and t
 
 The side panel has page checks for broken links, broken images, HTML comments, and accessibility. Traffic Monitor searches HTTP request and response bodies, Network Errors collects failed requests, and Console Monitor collects console messages and JavaScript errors. You can add findings to your notes alongside your other session evidence.
 
+Use the **Report** tab to preview a testing session and export selected notes and evidence to Markdown or HTML. See [Session Reporting](#session-reporting).
+
 You can download this from the Chrome Store:
 
 - [The Observatron Chrome Store Page](https://chrome.google.com/webstore/detail/test-observer-the-observa/gdiemnbjpblghfbejnbohdnnmodbknoe)
@@ -122,6 +124,14 @@ This can help you cross-reference screenshots to notes, although the timestampin
 Click **New Session** in the session row and review the download folder. Enter an optional label and a charter describing what you want to test, then click **Start Session**. The default name uses the local start time, for example `session-14-30-52`. A label like `Checkout` gives `checkout-14-30-52`. Observatron adds a number if the name is already in use that day. The folder uses the session's start date for captures made after midnight.
 
 Observatron records the browser version and operating system when you start a session. You can enter the application environment and build when creating or editing it. Expand **Session details** to see the current charter and environment. Click **Edit** in the session row to update them, or choose an earlier session in the editor. In the Notes Collection, choose **This Session** for notes saved during the active session or **All Sessions** to include earlier notes.
+
+## Session Reporting
+
+Open **Report** and choose a session to preview its charter, environment and notes. Expand **Notes in report** to choose what to include. The preview lists pages referenced by the selected notes and groups saved findings by check. Open bugs and other open findings appear first. Add an optional outcome while the panel is open.
+
+Click **Authorize Screenshot Folder** in **Report** and select the main Observatron output folder in Downloads. Observatron remembers it and loads screenshots as you switch sessions. If Chrome asks you to renew access, use **Reconnect Screenshot Folder**. Use **Change Folder** if you move your captures or change the output folder in Options.
+
+**Export Markdown** and **Export HTML** download the report to the session folder and show screenshots inline. Recordings are linked. Keep the report and evidence in the same folder structure when sharing them.
 
 ## Observed Domains
 

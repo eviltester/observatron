@@ -354,6 +354,30 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
     max-inline-size: 100%;
     gap: 3px;
 }
+#report-panel { padding: var(--gutter); }
+.session-report-controls { padding-block-end: 8px; border-block-end: 1px solid var(--line); }
+.session-report-controls > .control-row { margin-block-end: 6px; }
+#report-session { min-inline-size: 0; flex: 1 1 auto; }
+#report-note-picker { margin-block: 6px; }
+#report-note-list { list-style: none; padding: 0; margin-block: 4px 8px; }
+#report-note-list label { display: flex; align-items: baseline; gap: 4px; overflow-wrap: anywhere; }
+#report-note-list li { padding-block: 3px; border-block-start: 1px solid var(--line); }
+#report-screenshot-controls { margin-block: 6px; }
+#report-screenshot-status { color: var(--muted); }
+.session-report-exports { margin-block-start: 8px; }
+#report-download-status:empty { display: none; }
+#report-preview { padding-block-start: 10px; }
+.session-report section, .session-report .report-finding + .report-finding {
+    border-block-start: 1px solid var(--line);
+    margin-block-start: 8px;
+    padding-block-start: 8px;
+}
+.session-report .report-fields { margin-block: 4px 6px; color: var(--muted); }
+.session-report .report-prose { white-space: pre-wrap; }
+.session-report h3, .session-report li { overflow-wrap: anywhere; }
+.report-screenshot { margin: 8px 0; }
+.report-screenshot img { display: block; max-inline-size: 100%; max-block-size: 16rem; object-fit: contain; }
+.report-screenshot figcaption { color: var(--muted); overflow-wrap: anywhere; }
 #sidepanel-custom-text-size { margin-block-start: 6px; }
 
 @media (max-width: 345px) {

@@ -43,7 +43,9 @@ const showPanelView = (() => {
             tab.tabIndex = active ? 0 : -1;
             document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
         }
-        targetPage.hidden = panel.id === 'options-container';
+        targetPage.hidden = ['options-container', 'report-panel'].includes(panel.id);
+        if (current.id === 'report-tab') clearReportScreenshots();
+        if (panel.id === 'report-panel') updateReportView();
         window.scrollTo(0, 0);
         selected.focus({preventScroll: true});
         return true;
@@ -1043,19 +1045,23 @@ function updateSessionDisplay() {
     const {filepath, folderStructure, sessionName} = sessionOptions;
     document.getElementById('sessionPath').textContent =
         getSessionFolder(filepath, current?.name ?? sessionName, folderStructure, current?.startDate);
-    const {browser, browserVersion, os, applicationEnvironment, applicationBuild} = current?.environment ?? {};
     const environment = document.getElementById('sessionEnvironment');
-    renderMetadataLines(environment, [
-        browser && `Browser: ${[browser, browserVersion].filter(Boolean).join(' ')}`,
-        os && `OS: ${os}`,
-        applicationEnvironment && `Application environment: ${applicationEnvironment}`,
-        applicationBuild && `Application build: ${applicationBuild}`
-    ].filter(Boolean));
+    renderMetadataLines(environment, sessionEnvironmentLines(current));
     document.getElementById('sessionCharterDisplay').hidden = !current?.charter && environment.hidden;
     const charter = document.getElementById('sessionCharterText');
     charter.textContent = current?.charter ?? '';
     charter.hidden = !current?.charter;
     sessionFilter.options[1].disabled = !current;
+}
+
+function sessionEnvironmentLines(session) {
+    const {browser, browserVersion, os, applicationEnvironment, applicationBuild} = session?.environment ?? {};
+    return [
+        browser && `Browser: ${[browser, browserVersion].filter(Boolean).join(' ')}`,
+        os && `OS: ${os}`,
+        applicationEnvironment && `Application environment: ${applicationEnvironment}`,
+        applicationBuild && `Application build: ${applicationBuild}`
+    ].filter(Boolean);
 }
 
 function previewNewSession() {
@@ -1161,6 +1167,7 @@ function loadNotes() {
         allNotes = result.observatron_notes || [];
         populateTypeFilter();
         filterAndRenderNotes();
+        updateReportView();
     });
 }
 
@@ -1551,6 +1558,7 @@ chrome.storage.onChanged.addListener(function(changes, namespace) {
             sessionOptions = {...getDefaultOptions(), ...changes.observatron.newValue};
             updateSessionDisplay();
         }
+        if (changes.observatron_notes || changes.observatron_sessions) updateReportView();
     }
 });
 
@@ -1582,6 +1590,7 @@ document.addEventListener('DOMContentLoaded', function() {
         knownSessions = observatron_sessions || [];
         updateSessionDisplay();
         filterAndRenderNotes();
+        updateReportView();
     });
     updateQueueStatus(); // Initial update
     setInterval(updateQueueStatus, 2000); // Update every 2 seconds
