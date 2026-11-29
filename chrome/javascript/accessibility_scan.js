@@ -23,12 +23,16 @@ async function scanPageAccessibility(tabId, documentId, retainElements = true) {
                     help,
                     helpUrl,
                     impact,
-                    elements: nodes.map(node => ({
-                        index: keepElements ? elements.push(node.element ? new WeakRef(node.element) : null) - 1 : -1,
-                        selector: node.target.flat().join(' → '),
-                        html: node.html,
-                        guidance: node.failureSummary
-                    }))
+                    elements: nodes.map(node => {
+                        const selectors = node.target.flat();
+                        return {
+                            index: keepElements ? elements.push(node.element ? new WeakRef(node.element) : null) - 1 : -1,
+                            selector: selectors.join(' → '),
+                            selectors,
+                            html: node.html,
+                            guidance: node.failureSummary
+                        };
+                    })
                 }));
                 const failed = mapFindings(violations);
                 const needsReview = mapFindings(incomplete);
@@ -47,6 +51,10 @@ async function scanPageAccessibility(tabId, documentId, retainElements = true) {
         }
     });
     return {...result, scan};
+}
+
+function accessibilityNoteLocator(url, {selectors, selector}) {
+    return {pageUrl: url, selectors: selectors ?? selector.split(' → ')};
 }
 
 async function scanResponsiveAccessibility(tabId, pageUrl) {

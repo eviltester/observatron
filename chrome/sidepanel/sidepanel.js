@@ -1,5 +1,7 @@
 'use strict';
 
+const monitorNoteDialog = document.getElementById('monitor-note-dialog');
+
 const showPanelView = (() => {
     const tabs = [...document.querySelectorAll('#sidepanel-tabs [role="tab"]')];
     // Move the existing controls so the focused views share their state and handlers.
@@ -13,7 +15,7 @@ const showPanelView = (() => {
     async function selectPanelTab(selected) {
         const current = tabs.find(tab => tab.getAttribute('aria-selected') === 'true');
         if (current === selected) return true;
-        if (leavingOptions) return false;
+        if (leavingOptions || monitorNoteDialog.open) return false;
         if (current.id === 'options-tab' && typeof saveOptionsOnLeave === 'function') {
             leavingOptions = true;
             try {
@@ -49,6 +51,7 @@ const showPanelView = (() => {
 function appendToNoteDraft(text) {
     const draft = document.getElementById('noteText');
     draft.value = draft.value ? `${draft.value}\n\n${text}` : text;
+    updateNoteLocatorScreenshots();
     draft.focus();
     draft.setSelectionRange(draft.value.length, draft.value.length);
 }
@@ -70,6 +73,7 @@ let targetPageUpdate = 0;
 let shownTargetTabId;
 let shownTargetWindowId;
 let shownPanelTab;
+let panelScopeOptions;
 const panelTargetObservers = new Set();
 const targetPageLink = document.getElementById('target-page-url');
 const targetPageCopy = document.getElementById('copy-target-page-url');
@@ -204,7 +208,7 @@ async function refreshPanelTarget() {
     if (update !== targetPageUpdate) return;
     shownTargetWindowId = tab?.windowId;
     setElementActionTarget(tab?.id);
-    const targetChanged = tab?.id !== shownPanelTab?.id || tab?.url !== shownPanelTab?.url;
+    const targetChanged = tab?.id !== shownPanelTab?.id || tab?.url !== shownPanelTab?.url || tab?.pendingUrl !== shownPanelTab?.pendingUrl;
     shownPanelTab = tab;
     renderTargetPageUrl(tab?.url);
     if (targetChanged) for (const observer of panelTargetObservers) observer(tab);
@@ -272,7 +276,8 @@ if (panelInspectedTabId === undefined) {
     });
 }
 chrome.tabs.onUpdated.addListener((tabId, change) => {
-    if (change.url !== undefined && tabId === (panelInspectedTabId ?? shownTargetTabId)) void refreshPanelTarget();
+    if ((change.url !== undefined || change.status === 'loading' || change.status === 'complete') &&
+        tabId === (panelInspectedTabId ?? shownTargetTabId)) void refreshPanelTarget();
 });
 chrome.tabs.onRemoved.addListener(tabId => {
     if (tabId === shownTargetTabId) void refreshPanelTarget();
@@ -346,6 +351,137 @@ function registerPanelAction(control, action) {
 }
 
 {
+    const notice = document.getElementById('domain-scope-notice');
+    const message = document.getElementById('domain-scope-message');
+    const add = document.getElementById('add-observed-domain');
+    const pageActions = document.querySelectorAll('[data-page-action]');
+    const {clearWarning, showWarning} = warningForAction(add);
+    let changed = false;
+    let saving = false;
+
+    function renderDomainScope() {
+        const url = shownPanelTab?.pendingUrl || shownPanelTab?.url;
+        const host = observedHostname(url);
+        const allowed = panelAllowsPage(shownPanelTab);
+        for (const control of pageActions) control.inert = !allowed;
+        notice.hidden = !panelScopeOptions || !host || allowed;
+        add.disabled = saving || Boolean(shownPanelTab?.pendingUrl && shownPanelTab.pendingUrl !== shownPanelTab.url);
+        if (!notice.hidden) message.textContent = `${host} is not monitored by Observatron. Would you like to add it to the observed list?`;
+    }
+
+    panelTargetObservers.add(() => {
+        clearWarning();
+        renderDomainScope();
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes.observatron) return;
+        changed = true;
+        panelScopeOptions = changes.observatron.newValue || {};
+        renderDomainScope();
+    });
+    chrome.storage.local.get('observatron').then(({observatron}) => {
+        if (!changed) panelScopeOptions = observatron || {};
+        renderDomainScope();
+    }).catch(error => console.warn('Could not load the observed domains:', error.message));
+    renderDomainScope();
+
+    add.addEventListener('click', async () => {
+        const tab = shownPanelTab;
+        saving = true;
+        clearWarning();
+        renderDomainScope();
+        try {
+            await sendPanelAction('addObservedDomain', tab);
+        } catch (error) {
+            if (shownPanelTab?.id === tab?.id) showWarning(error.message);
+        } finally {
+            saving = false;
+            renderDomainScope();
+        }
+    });
+}
+
+{
+    const button = document.getElementById('toggle-page-hud');
+    const {clearWarning, showWarning} = warningForAction(button);
+    let visible;
+    let working = false;
+    let revision = 0;
+
+    function updateHudButton() {
+        button.disabled = working || visible === undefined || (!visible && !panelAllowsPage(shownPanelTab));
+        button.textContent = visible ? 'Hide HUD' : 'Show HUD';
+    }
+
+    panelTargetObservers.add(tab => {
+        const update = ++revision;
+        visible = undefined;
+        clearWarning();
+        updateHudButton();
+        if (!/^https?:\/\//i.test(tab?.url || '')) return;
+        const key = hudVisibilityKey(tab.id);
+        chrome.storage.session.get(key).then(result => {
+            if (update !== revision) return;
+            visible = result[key] === true;
+            updateHudButton();
+        }).catch(error => {
+            if (update === revision) showWarning(error.message);
+        });
+    });
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes.observatron) updateHudButton();
+        const update = shownPanelTab && changes[hudVisibilityKey(shownPanelTab.id)];
+        if (area !== 'session' || !update || !/^https?:\/\//i.test(shownPanelTab.url || '')) return;
+        ++revision;
+        visible = update.newValue === true;
+        updateHudButton();
+    });
+
+    button.addEventListener('click', async () => {
+        const tab = shownPanelTab;
+        working = true;
+        clearWarning();
+        updateHudButton();
+        try {
+            await sendPanelAction('setObservatronHudVisibility', tab, {visible: !visible});
+        } catch (error) {
+            if (shownPanelTab === tab) showWarning(error.message);
+        } finally {
+            working = false;
+            updateHudButton();
+        }
+    });
+}
+
+if (panelInspectedTabId === undefined) {
+    let destinationId;
+    watchPanelPageReport(hudDestinationKey, async request => {
+        if (!request || request.id === destinationId) return;
+        destinationId = request.id;
+        const tabId = shownPanelTab.id;
+        const {destination} = request;
+        try {
+            if (destination === 'autoNotes') {
+                if (!await showPanelView('notes-tab') || shownPanelTab?.id !== tabId || destinationId !== request.id) return;
+                document.getElementById('notes-collection').open = true;
+                const heading = document.getElementById('notes-collection-heading');
+                heading.focus({preventScroll: true});
+                heading.scrollIntoView({block: 'start'});
+            } else if (Object.hasOwn(hudMonitorDestinations, destination)) {
+                if (!await showPanelView('monitors-tab') || shownPanelTab?.id !== tabId || destinationId !== request.id) return;
+                monitorTabs.select(hudMonitorDestinations[destination]);
+            }
+            const key = hudDestinationKey(tabId);
+            const current = (await chrome.storage.session.get(key))[key];
+            if (current?.id === request.id) await chrome.storage.session.remove(key);
+        } catch (error) {
+            console.warn('Could not open the HUD destination:', error.message);
+        }
+    }, request => request);
+}
+
+{
     const start = document.getElementById('start-observing');
     const stop = document.getElementById('stop-observing');
     const icon = document.getElementById('observation-icon');
@@ -357,7 +493,9 @@ function registerPanelAction(control, action) {
     function updateControls() {
         const canObserve = /^https?:\/\//i.test(shownPanelTab?.url || '');
         icon.src = domain ? '../icons/green.png' : '../icons/red.png';
-        status.textContent = domain ? `Observing ${domain}` : domain === null ? 'Observation stopped' : 'Checking observation status…';
+        const observed = panelAllowsPage(shownPanelTab) && observedHostname(shownPanelTab.url);
+        status.textContent = domain ? (observed ? `Observing ${observed}` : 'Observation running')
+            : domain === null ? 'Observation stopped' : 'Checking observation status…';
         start.disabled = changing || domain !== null || !canObserve;
         stop.disabled = changing || !domain;
     }
@@ -384,7 +522,7 @@ function registerPanelAction(control, action) {
         if (area === 'local' && changes.observatronEngagedDomain) {
             domain = changes.observatronEngagedDomain.newValue || null;
             updateControls();
-        }
+        } else if (area === 'local' && changes.observatron) updateControls();
     });
     chrome.storage.local.get('observatronEngagedDomain').then(({observatronEngagedDomain}) => {
         if (domain === undefined) domain = observatronEngagedDomain || null;
@@ -419,6 +557,16 @@ targetPageNote.addEventListener('click', async () => {
 async function requirePanelTab() {
     const tab = await getPanelTab();
     if (!Number.isInteger(tab?.id)) throw new Error('Open a page to use this action.');
+    return tab;
+}
+
+function panelAllowsPage(tab) {
+    return Boolean(panelScopeOptions) && isPageInObservedScope(tab?.pendingUrl || tab?.url, panelScopeOptions);
+}
+
+async function requireObservedPanelTarget() {
+    const tab = await requirePanelTab();
+    if (!panelAllowsPage(tab)) throw new Error('This domain is not monitored by Observatron.');
     return tab;
 }
 
@@ -485,8 +633,141 @@ async function sendPanelAction(method, tab, details = {}) {
 }
 
 const includeNoteElementScreenshot = document.getElementById('withElementScreenshot');
+const includeNoteScreenshot = document.getElementById('withScreenshot');
 const noteScreenshotSource = document.getElementById('note-screenshot-source');
 const noteScreenshotSourceSetting = document.getElementById('note-screenshot-source-setting');
+const noteEditor = document.getElementById('note-editor');
+const noteDraft = document.getElementById('noteText');
+const noteLocatorScreenshots = document.getElementById('note-locator-screenshots');
+const includeNoteLocatorScreenshots = document.getElementById('withLocatorScreenshots');
+const saveNoteButton = document.getElementById('saveNote');
+const noteRegionList = document.getElementById('note-region-attachments');
+const noteRecordingList = document.getElementById('note-recording-attachments');
+const monitorNoteFeedback = warningForAction(document.getElementById('monitor-notes-heading'));
+let monitorDraft;
+let noteRegions = [];
+let noteRecordings = [];
+
+function updateNoteLocatorScreenshots() {
+    const hasLocators = readNoteLocators(noteDraft.value).length > 0;
+    if (!hasLocators || noteLocatorScreenshots.hidden) includeNoteLocatorScreenshots.checked = hasLocators;
+    noteLocatorScreenshots.hidden = !hasLocators;
+}
+
+noteDraft.addEventListener('input', updateNoteLocatorScreenshots);
+
+function renderNoteRegions() {
+    noteRegionList.hidden = noteRegions.length === 0;
+    noteRegionList.replaceChildren(...noteRegions.map((region, index) => {
+        const row = document.createElement('li');
+        const preview = document.createElement('img');
+        preview.src = region.url;
+        const label = `Region ${index + 1} (${region.width} × ${region.height})`;
+        preview.alt = label;
+        preview.title = region.pageUrl;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', `Remove ${label}`);
+        remove.addEventListener('click', () => {
+            if (!saveNoteButton.disabled) removeNoteRegions([region]);
+        });
+        row.append(preview, label, remove);
+        return row;
+    }));
+}
+
+function removeNoteRegions(regions) {
+    for (const region of regions) URL.revokeObjectURL(region.url);
+    noteRegions = noteRegions.filter(region => !regions.includes(region));
+    renderNoteRegions();
+}
+
+async function addNoteRegion(result, tab) {
+    const response = await fetch(result.image);
+    const url = URL.createObjectURL(await response.blob());
+    noteRegions.push({url, pageUrl: tab.url, width: result.width, height: result.height});
+    renderNoteRegions();
+}
+
+function renderNoteRecordings() {
+    noteRecordingList.hidden = Boolean(monitorDraft) || noteRecordings.length === 0;
+    if (noteRecordingList.hidden) {
+        noteRecordingList.replaceChildren();
+        return;
+    }
+    noteRecordingList.replaceChildren(...noteRecordings.map(filename => {
+        const row = document.createElement('li');
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', `Remove recording ${filename} from draft`);
+        remove.addEventListener('click', () => {
+            if (saveNoteButton.disabled) return;
+            noteRecordings = noteRecordings.filter(recording => recording !== filename);
+            renderNoteRecordings();
+        });
+        row.append(filename, ' ', remove);
+        return row;
+    }));
+}
+
+async function addRecordingToNoteDraft(filename, pageUrl) {
+    noteRecordings.push(filename);
+    const text = `Region recording\nPage: ${pageUrl}`;
+    if (monitorDraft) {
+        monitorDraft.text = [monitorDraft.text, text].filter(Boolean).join('\n\n');
+        return;
+    }
+    renderNoteRecordings();
+    appendToNoteDraft(text);
+    if (await showPanelView('notes-tab')) noteDraft.focus();
+}
+
+function appendToMonitorNoteDraft(text, locatorFindings) {
+    if (monitorDraft || saveNoteButton.disabled || selectingRegion || !panelAllowsPage(shownPanelTab)) return;
+    const placeholder = document.createComment('Note editor');
+    noteEditor.before(placeholder);
+    monitorDraft = {placeholder, tab: shownPanelTab, text: noteDraft.value, pageScreenshot: includeNoteScreenshot.checked,
+        elementScreenshot: includeNoteElementScreenshot.checked, source: noteScreenshotSource.value, regions: noteRegions,
+        locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings};
+    monitorNoteFeedback.clearWarning();
+    warningForAction(saveNoteButton).clearWarning();
+    noteDraft.value = '';
+    updateNoteLocatorScreenshots();
+    includeNoteScreenshot.checked = false;
+    includeNoteElementScreenshot.checked = false;
+    noteScreenshotSourceSetting.hidden = true;
+    noteRegions = [];
+    renderNoteRegions();
+    renderNoteRecordings();
+    monitorNoteDialog.append(noteEditor);
+    monitorNoteDialog.showModal();
+    appendToNoteDraft(text);
+}
+
+monitorNoteDialog.addEventListener('cancel', event => {
+    if (saveNoteButton.disabled) event.preventDefault();
+});
+
+monitorNoteDialog.addEventListener('close', () => {
+    const saved = monitorDraft;
+    monitorDraft = undefined;
+    removeNoteRegions(noteRegions);
+    noteRegions = saved.regions;
+    renderNoteRegions();
+    renderNoteRecordings();
+    noteDraft.value = saved.text;
+    updateNoteLocatorScreenshots();
+    includeNoteLocatorScreenshots.checked = saved.locatorScreenshots;
+    includeNoteScreenshot.checked = saved.pageScreenshot;
+    includeNoteElementScreenshot.checked = saved.elementScreenshot;
+    noteScreenshotSource.value = saved.source;
+    noteScreenshotSourceSetting.hidden = !saved.elementScreenshot;
+    warningForAction(saveNoteButton).clearWarning();
+    saved.placeholder.replaceWith(noteEditor);
+});
+
 includeNoteElementScreenshot.addEventListener('change', () => {
     noteScreenshotSourceSetting.hidden = !includeNoteElementScreenshot.checked;
     if (includeNoteElementScreenshot.checked) {
@@ -498,18 +779,20 @@ includeNoteElementScreenshot.addEventListener('change', () => {
 });
 
 registerPanelAction('saveNote', async () => {
-    const draft = document.getElementById('noteText');
-    const noteText = draft.value;
+    const noteText = noteDraft.value;
     if (!noteText.trim()) return;
+    const regions = [...noteRegions];
+    const recordings = monitorDraft ? [] : [...noteRecordings];
 
-    const withScreenshot = document.getElementById('withScreenshot').checked;
+    const withScreenshot = includeNoteScreenshot.checked;
     const withElementScreenshot = includeNoteElementScreenshot.checked;
+    const withLocatorScreenshots = includeNoteLocatorScreenshots.checked && readNoteLocators(noteText).length > 0;
     const warnings = [];
     let tab;
     let element;
-    if (withScreenshot || withElementScreenshot) {
+    if (withScreenshot || withElementScreenshot || withLocatorScreenshots) {
         try {
-            tab = await requirePanelTab();
+            tab = monitorDraft?.tab ?? await requireObservedPanelTarget();
         } catch (error) {
             warnings.push(`Could not attach the requested screenshot. ${error.message}`);
         }
@@ -523,15 +806,74 @@ registerPanelAction('saveNote', async () => {
         }
     }
     const capturePageScreenshot = Boolean(tab && withScreenshot);
-    const {attachmentErrors} = await sendPanelAction('saveNote', tab, {noteText, capturePageScreenshot, element});
-    if (draft.value === noteText) draft.value = '';
+    const captureLocatorScreenshots = Boolean(tab && withLocatorScreenshots);
+    const {attachmentErrors} = await sendPanelAction('saveNote', tab, {
+        noteText, capturePageScreenshot, element, source: monitorDraft ? 'monitor' : undefined,
+        captureLocatorScreenshots, locatorFindings: monitorDraft?.locatorFindings,
+        regionAttachments: regions.map(region => region.url), recordings
+    });
+    if (noteDraft.value === noteText) noteDraft.value = '';
+    updateNoteLocatorScreenshots();
+    removeNoteRegions(regions);
+    noteRecordings = noteRecordings.filter(filename => !recordings.includes(filename));
+    renderNoteRecordings();
     if (Array.isArray(attachmentErrors)) warnings.push(...attachmentErrors);
-    else if (capturePageScreenshot || element) warnings.push('Observatron did not confirm the screenshot. Reload the extension before capturing again.');
-    if (warnings.length) return `Note saved. ${warnings.join(' ')}`;
+    else if (capturePageScreenshot || element || captureLocatorScreenshots) {
+        warnings.push('Observatron did not confirm the screenshot. Reload the extension before capturing again.');
+    }
+    const warning = warnings.length ? `Note saved. ${warnings.join(' ')}` : undefined;
+    if (monitorDraft) {
+        monitorNoteDialog.close();
+        if (warning) monitorNoteFeedback.showWarning(warning);
+        return;
+    }
+    return warning;
 });
 
 document.getElementById('cancelNote').addEventListener('click', () => {
-    document.getElementById('noteText').value = '';
+    if (saveNoteButton.disabled) return;
+    if (monitorDraft) {
+        monitorNoteDialog.close();
+    } else {
+        noteDraft.value = '';
+        updateNoteLocatorScreenshots();
+        removeNoteRegions(noteRegions);
+        noteRecordings = [];
+        renderNoteRecordings();
+    }
+});
+
+registerPanelAction('attach-region-screenshot', async () => {
+    if (saveNoteButton.disabled) return;
+    saveNoteButton.disabled = true;
+    try {
+        const tab = await requireObservedPanelTarget();
+        if (monitorDraft && (tab.id !== monitorDraft.tab.id || tab.url !== monitorDraft.tab.url)) {
+            throw new Error('Return to the page that produced this finding before selecting a region.');
+        }
+        const result = await selectRegionScreenshot(tab, false);
+        if (result) await addNoteRegion(result, tab);
+    } finally {
+        saveNoteButton.disabled = false;
+    }
+});
+
+registerPanelAction('capture-region', async () => {
+    const status = document.getElementById('region-capture-status');
+    const withNote = document.getElementById('region-with-note').checked;
+    status.hidden = true;
+    const tab = await requireObservedPanelTarget();
+    const result = await selectRegionScreenshot(tab, !withNote);
+    if (!result) return;
+    if (withNote) {
+        await addNoteRegion(result, tab);
+        await showPanelView('notes-tab');
+        appendToNoteDraft(`Region screenshot\nPage: ${tab.url}`);
+    } else if (!result.warning) {
+        status.textContent = 'Region PNG and event JSON saved.';
+        status.hidden = false;
+    }
+    return result.warning;
 });
 
 registerPanelAction('takeScreenshot', async () => sendPanelAction('takeScreenshot', await requirePanelTab()));
@@ -728,6 +1070,39 @@ function filterAndRenderNotes() {
     }
 
     renderNotes(filteredNotes);
+    renderMonitorNoteLinks();
+}
+
+function renderMonitorNoteLinks() {
+    const list = document.getElementById('monitor-note-links');
+    const notes = allNotes.filter(note => note.source === 'monitor').sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    document.getElementById('monitor-notes-empty').hidden = notes.length > 0;
+    list.replaceChildren(...notes.map(note => {
+        const row = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = `#note-${encodeURIComponent(note.id)}`;
+        link.textContent = truncateNoteText(note.text.split(/\r?\n/, 1)[0]).truncated;
+        link.addEventListener('click', event => {
+            event.preventDefault();
+            void openMonitorNote(note.id);
+        });
+        const state = note.status === 'open' && isClosableNoteType(note.type) ? 'Open' : 'Closed';
+        row.append(link, ` · ${state}`);
+        return row;
+    }));
+}
+
+async function openMonitorNote(noteId) {
+    if (!await showPanelView('notes-tab')) return;
+    document.getElementById('notes-collection').open = true;
+    const selector = `.note-item[data-note-id="${CSS.escape(String(noteId))}"]`;
+    if (!document.querySelector(selector)) clearFilters();
+    const target = document.querySelector(selector);
+    if (!target) return;
+    if (target.querySelector('[data-expanded="false"]')) target.querySelector('.expand-button')?.click();
+    target.tabIndex = -1;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: 'start'});
 }
 
 function truncateNoteText(text) {
@@ -839,6 +1214,18 @@ function renderNotes(notes) {
         }
 
         noteDiv.appendChild(timestampSpan);
+
+        if (Array.isArray(note.recordings) && note.recordings.length) {
+            const recordings = document.createElement('ul');
+            recordings.className = 'note-recordings';
+            recordings.setAttribute('aria-label', 'Attached recordings');
+            for (const filename of note.recordings) {
+                const row = document.createElement('li');
+                row.textContent = filename;
+                recordings.append(row);
+            }
+            noteDiv.append(recordings);
+        }
 
         if (note.status === 'open' && note.type !== 'note') addNoteTypeEditor(noteDiv, note);
 
@@ -1022,7 +1409,7 @@ function showClosingNoteInput(noteId) {
 }
 
 function toggleNoteExpansion(noteId) {
-    const noteDiv = document.querySelector(`[data-note-id="${noteId}"]`);
+    const noteDiv = document.querySelector(`.note-item[data-note-id="${CSS.escape(String(noteId))}"]`);
     if (!noteDiv) return;
 
     const textSpan = noteDiv.querySelector('span[data-full-text]');
@@ -1213,6 +1600,13 @@ function saveNotesAs() {
                 if (note.screenshots && note.screenshots.length > 0) {
                     content += '\nScreenshots:\n';
                     note.screenshots.forEach(filename => {
+                        content += `- ${filename}\n`;
+                    });
+                }
+
+                if (Array.isArray(note.recordings) && note.recordings.length) {
+                    content += '\nRecordings:\n';
+                    note.recordings.forEach(filename => {
                         content += `- ${filename}\n`;
                     });
                 }

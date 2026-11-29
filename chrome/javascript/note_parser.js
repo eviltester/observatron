@@ -64,11 +64,40 @@ function getSpecialNoteTypeFromString(theString){
   return {type: specialNote, text: noteText};
 }
 
+const noteLocatorPrefix = 'Element locator: ';
+
+function formatNoteLocator({pageUrl, selectors}) {
+  return noteLocatorPrefix + JSON.stringify({pageUrl, selectors});
+}
+
+function readNoteLocators(noteText) {
+  const locators = new Map();
+  for (const line of getSpecialNoteTypeFromString(noteText).text.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text.startsWith(noteLocatorPrefix)) continue;
+    try {
+      const {pageUrl, selectors} = JSON.parse(text.slice(noteLocatorPrefix.length));
+      if (typeof pageUrl !== 'string' ||
+          !Array.isArray(selectors) || !selectors.length ||
+          !selectors.every(selector => typeof selector === 'string' && selector.trim())) continue;
+      const url = new URL(pageUrl);
+      if (!['http:', 'https:'].includes(url.protocol)) continue;
+      const locator = {pageUrl: url.href, selectors};
+      locators.set(formatNoteLocator(locator), locator);
+    } catch {
+      // A locator line may still be incomplete while the note is being edited.
+    }
+  }
+  return [...locators.values()];
+}
+
 // Export for module usage (ESM)
 // This allows: import { getSpecialNoteTypeFromString } from './note_parser.js'
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    getSpecialNoteTypeFromString: getSpecialNoteTypeFromString
+    getSpecialNoteTypeFromString,
+    formatNoteLocator,
+    readNoteLocators
   };
 }
 

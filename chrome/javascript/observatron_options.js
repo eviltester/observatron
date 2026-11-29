@@ -113,6 +113,8 @@ Options.prototype.setFolderStructure = function(value){
 function getDefaultOptions() {
     return {
         engaged: false,
+        limitObservedDomains: true,
+        observedDomains: '',
         onScrollEvent: true,
         onResizeEvent: true,
         onPageLoad: true,
@@ -127,6 +129,8 @@ function getDefaultOptions() {
         autoTrafficMonitoring: false,
         autoNetworkErrors: false,
         networkErrorsOutput: 'report',
+        trafficIgnoredUrls: '',
+        networkErrorsIgnoredUrls: '',
         onPageMutation: false,
         onInputChanges: true,
         onClickEvents: true,
@@ -145,6 +149,24 @@ function getDefaultOptions() {
         scrolling_timeout_milliseconds: 500,
         resize_timeout_milliseconds: 500
     };
+}
+
+function observedHostname(url) {
+    try {
+        const page = new URL(url);
+        return ['http:', 'https:'].includes(page.protocol) ? page.hostname.toLowerCase() : '';
+    } catch {
+        return '';
+    }
+}
+
+function observedDomainPatterns(text = '') {
+    return [...new Set(text.split(/\r?\n/).map(line => line.trim().toLowerCase()).filter(Boolean))];
+}
+
+function isPageInObservedScope(url, {limitObservedDomains = true, observedDomains = ''} = {}) {
+    const host = observedHostname(url);
+    return Boolean(host) && (!limitObservedDomains || observedDomainPatterns(observedDomains).some(pattern => host.includes(pattern)));
 }
 
 function migratePageReviewOptions(stored) {

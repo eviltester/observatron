@@ -34,7 +34,8 @@
     window.addEventListener('click', event => {
         if (!event.isTrusted) return;
         const element = event.composedPath().find(node => node.nodeType === 1);
-        if (!element) return;
+        if (!element || element === globalThis.observatronHudHost || element === globalThis.observatronRegionSelectorHost ||
+            element === globalThis.observatronRegionRecordingHost) return;
         lastClick = {element, url: window.location.href, time: performance.timeOrigin + event.timeStamp};
         if (ports.size) {
             watchClickedElement();

@@ -1,6 +1,6 @@
 {
   "name": "Test Observatron",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Exploratory Testing Tool - Observes browser actions to automatically create logs and screenshots, while you test.",
   "background": {
     "service_worker": "javascript/worker.js"
@@ -16,7 +16,7 @@
   },
   "action": {
     "default_icon": "icons/red.png",
-    "default_title": "Engage The Observatron"
+    "default_title": "Open Observatron side panel"
   },
   "icons": {
     "16": "icons/split-16x16.png",
@@ -24,11 +24,17 @@
     "128": "icons/split-128x128.png"
   },
   "options_page": "options/options_page.html",
+  "side_panel": {"default_path": "sidepanel/sidepanel.html"},
   "devtools_page": "devtools/devtools.html",
   "content_scripts": [
     {
-      "js": ["javascript/page_dom_event_messages.js"],
+      "js": ["javascript/observatron_options.js", "javascript/page_dom_event_messages.js"],
       "run_at": "document_start",
+      "matches": ["http://*/*", "https://*/*"]
+    },
+    {
+      "js": ["javascript/observatron_hud.js"],
+      "run_at": "document_idle",
       "matches": ["http://*/*", "https://*/*"]
     },
     {
@@ -48,6 +54,7 @@
      "webRequest",
      "contextMenus",
      "sidePanel",
+     "tabCapture",
      "debugger",
      "scripting"
    ],

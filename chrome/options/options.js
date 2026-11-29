@@ -1,5 +1,7 @@
 'use strict';
 
+const networkMonitorLabels = {traffic: 'Traffic', 'network-errors': 'Network Errors'};
+
 function buildOptionsUI(containerId) {
     const container = document.getElementById(containerId);
     if (!container) return;
@@ -33,6 +35,25 @@ function buildOptionsUI(containerId) {
     defaultsBtn.textContent = 'Set To Defaults';
     defaultsDiv.appendChild(defaultsBtn);
     container.appendChild(defaultsDiv);
+
+    const domainHeading = document.createElement('h2');
+    domainHeading.textContent = 'Observed Domains';
+    const domainLimit = document.createElement('label');
+    const limitInput = document.createElement('input');
+    limitInput.type = 'checkbox';
+    limitInput.id = 'limit-observed-domains';
+    domainLimit.append(limitInput, ' Limit observation to listed domains');
+    const domainHelp = document.createElement('p');
+    domainHelp.id = 'observed-domains-help';
+    domainHelp.textContent = 'Enter one hostname or hostname fragment per line. eviltester.com also matches testpages.eviltester.com. Third-party requests from a matching tab are still scanned.';
+    const domainLabel = document.createElement('label');
+    const domains = document.createElement('textarea');
+    domains.id = 'observed-domains';
+    domains.rows = 4;
+    domains.spellcheck = false;
+    domains.setAttribute('aria-describedby', domainHelp.id);
+    domainLabel.append('Observed domains', document.createElement('br'), domains);
+    container.append(domainHeading, domainLimit, domainHelp, domainLabel);
 
     // Screenshots Configuration
     const h2Screenshots = document.createElement('h2');
@@ -135,6 +156,8 @@ function buildOptionsUI(containerId) {
                 'Log broken images as AutoNotes', 'Log as Broken Images Report'));
         }
     });
+
+    buildNetworkIgnoreOptions(container);
 
     // Output Configuration
     const h2Output = document.createElement('h2');
@@ -277,6 +300,32 @@ function showReviewOutput(name, output, enabled) {
     document.getElementById(`${name}-options`).disabled = !enabled;
 }
 
+function buildNetworkIgnoreOptions(container) {
+    const heading = document.createElement('h2');
+    heading.textContent = 'URL Ignore Lists';
+    const description = document.createElement('p');
+    description.id = 'url-ignore-instructions';
+    description.textContent = 'Enter one pattern per line. Saved patterns apply to manual and automatic monitoring.';
+    const details = document.createElement('details');
+    details.innerHTML = `<summary>URL pattern syntax</summary><ul>
+        <li><code>https://example.com/health</code> matches the full request URL, including any query string.</li>
+        <li><code>"https://example.com/health"</code> matches exactly, preserving everything inside the quotes.</li>
+        <li><code>?/health</code> matches anywhere in the request URL.</li>
+        <li><code>* ^https://[^/]+/health$</code> uses a JavaScript regular expression.</li>
+    </ul>`;
+    container.append(heading, description, details);
+    for (const [kind, label] of Object.entries(networkMonitorLabels)) {
+        const field = document.createElement('label');
+        const input = document.createElement('textarea');
+        input.id = `saved-${kind}-ignored-urls`;
+        input.rows = 4;
+        input.spellcheck = false;
+        input.setAttribute('aria-describedby', description.id);
+        field.append(`${label} ignored URLs`, document.createElement('br'), input);
+        container.append(field, document.createElement('br'));
+    }
+}
+
 function buildSavedTrafficRulesUI(container) {
     const section = document.createElement('section');
     section.innerHTML = `
@@ -373,6 +422,8 @@ let optionsStatusTimer;
 
 function readOptionsForm() {
     const newOptions = new Options();
+    newOptions.limitObservedDomains = document.getElementById('limit-observed-domains').checked;
+    newOptions.observedDomains = observedDomainPatterns(document.getElementById('observed-domains').value).join('\n');
     newOptions.setOnResizeEvent(document.getElementById('onresize').checked);
     newOptions.setOnScrollEvent(document.getElementById('onscroll').checked);
     newOptions.setOnPageLoad(document.getElementById('onpageload').checked);
@@ -387,6 +438,9 @@ function readOptionsForm() {
     newOptions.autoTrafficMonitoring = document.getElementById('auto-traffic-monitoring').checked;
     newOptions.autoNetworkErrors = document.getElementById('auto-network-errors').checked;
     newOptions.networkErrorsOutput = document.querySelector('input[name="network-errors-output"]:checked').value;
+    for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
+        newOptions[option] = document.getElementById(`saved-${kind}-ignored-urls`).value;
+    }
     newOptions.setOnReportBrokenLinks(document.getElementById('onreportbrokenlinks').checked);
     newOptions.setOnReportBrokenImages(document.getElementById('onreportbrokenimages').checked);
     newOptions.brokenLinksOutput = document.querySelector('input[name="broken-links-output"]:checked').value;
@@ -431,6 +485,16 @@ async function saveOptions(edits = editedOptions()) {
     const status = document.getElementById('status');
     const focused = document.activeElement;
     clearTimeout(optionsStatusTimer);
+    for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
+        if (!Object.hasOwn(edits, option)) continue;
+        try {
+            compileIgnoredUrls(edits[option]);
+        } catch (error) {
+            status.textContent = `${networkMonitorLabels[kind]} ignored URLs. ${error.message}`;
+            document.getElementById(`saved-${kind}-ignored-urls`).focus();
+            return false;
+        }
+    }
     container.inert = true;
     try {
         if (Object.keys(edits).length) {
@@ -465,6 +529,8 @@ function showStoredOptions(stored, savedLocally = false) {
 function displayObservatronOptionsOnGUI(options){
   //console.log(options);
 
+   document.getElementById('limit-observed-domains').checked = options.limitObservedDomains;
+   document.getElementById('observed-domains').value = options.observedDomains;
    document.getElementById('onscroll').checked = options.onScrollEvent;
    document.getElementById('onresize').checked = options.onResizeEvent;
    document.getElementById('onpageload').checked = options.onPageLoad;
@@ -479,6 +545,9 @@ function displayObservatronOptionsOnGUI(options){
     document.getElementById('auto-traffic-monitoring').checked = options.autoTrafficMonitoring;
     document.getElementById('auto-network-errors').checked = options.autoNetworkErrors;
     showReviewOutput('network-errors-output', options.networkErrorsOutput, options.autoNetworkErrors);
+    for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
+        document.getElementById(`saved-${kind}-ignored-urls`).value = options[option];
+    }
     document.getElementById('onreportbrokenlinks').checked = options.reportBrokenLinks;
     document.getElementById('onreportbrokenimages').checked = options.reportBrokenImages;
     showReviewOutput('broken-links-output', options.brokenLinksOutput, options.reportBrokenLinks);

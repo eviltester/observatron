@@ -13,7 +13,6 @@ var dblClickTimeout = {timeout: 0, milliseconds: 0, message: {method: "screensho
 */
 
 var isObservatronEngaged = false;
-var engagedDomain = null;
 var onPageMutation = false;
 var onInputChanges = true;
 var onClickEvents = true;
@@ -40,7 +39,6 @@ var eventListeners = {
 chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
     if (request.method === 'observatronStatusChanged') {
        isObservatronEngaged = request.engaged;
-       engagedDomain = request.domain;
        onPageMutation = request.onPageMutation !== undefined ? request.onPageMutation : false;
        onInputChanges = request.onInputChanges !== undefined ? request.onInputChanges : true;
        onClickEvents = request.onClickEvents !== undefined ? request.onClickEvents : true;
@@ -48,7 +46,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
     }
 
    if (request.method === 'scanHtmlComments') {
-      if (!isObservatronEngaged || !engagedDomain || window.location.hostname !== engagedDomain) return;
+      if (sender.url !== chrome.runtime.getURL('javascript/worker.js')) return;
 
       const comments = [];
       const walker = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
@@ -87,8 +85,7 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
 
     if (request.method === 'scanBrokenLinks' || request.method === 'scanBrokenImages') {
         const review = request.review === true;
-        if (review && sender.url !== chrome.runtime.getURL('javascript/worker.js')) return;
-        if (!review && (!isObservatronEngaged || !engagedDomain || window.location.hostname !== engagedDomain)) return;
+        if (sender.url !== chrome.runtime.getURL('javascript/worker.js')) return;
 
         const isLink = request.method === 'scanBrokenLinks';
         const url = window.location.href;
@@ -141,29 +138,21 @@ chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
    }
 });
 
-// TODO: other options might also have changed should handle that too
-chrome.storage.onChanged.addListener(function(changes, namespace) {
-    if(namespace === "local"){
-      if(changes.hasOwnProperty("observatron")){
-        isObservatronEngaged = changes["observatron"].newValue.engaged;
-        onPageMutation = changes["observatron"].newValue.onPageMutation || false;
-        onInputChanges = changes["observatron"].newValue.onInputChanges !== undefined ? changes["observatron"].newValue.onInputChanges : true;
-        onClickEvents = changes["observatron"].newValue.onClickEvents !== undefined ? changes["observatron"].newValue.onClickEvents : true;
-        // Note: domain changes are sent via message, not storage
-        // updateEventListeners(); // Removed to avoid double calls, since message is sent
-      }
-    }
-  });
+function applyObservationSettings(settings = {}) {
+  isObservatronEngaged = settings.engaged === true && isPageInObservedScope(window.location.href, settings);
+  onPageMutation = settings.onPageMutation ?? false;
+  onInputChanges = settings.onInputChanges ?? true;
+  onClickEvents = settings.onClickEvents ?? true;
+  updateEventListeners();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.observatron) applyObservationSettings(changes.observatron.newValue);
+});
 
 // Load initial engagement status
 chrome.storage.local.get(['observatron'], function(result) {
-  if (result && result.observatron) {
-    isObservatronEngaged = result.observatron.engaged;
-    console.log("Initial observatron status loaded:", isObservatronEngaged);
-    updateEventListeners();
-  } else {
-    console.log("No observatron status found in storage");
-  }
+  applyObservationSettings(result?.observatron);
 });
 
 // Request current status from background script
@@ -173,11 +162,9 @@ if (chrome && chrome.runtime && chrome.runtime.sendMessage) {
      chrome.runtime.sendMessage({method: 'getStatus'}, function(response) {
        if (response) {
          isObservatronEngaged = response.engaged;
-         engagedDomain = response.domain;
          onClickEvents = response.onClickEvents !== undefined ? response.onClickEvents : true;
          onInputChanges = response.onInputChanges !== undefined ? response.onInputChanges : true;
          onPageMutation = response.onPageMutation !== undefined ? response.onPageMutation : false;
-         console.log("Status received from background:", {engaged: isObservatronEngaged, domain: engagedDomain, onClickEvents: onClickEvents, onInputChanges: onInputChanges, onPageMutation: onPageMutation});
          updateEventListeners();
        }
        if (chrome.runtime.lastError) {
@@ -240,7 +227,8 @@ function createInputEventListener() {
 
 function createClickEventListener() {
   return function(e) {
-    if (!onClickEvents) return;
+    if (!onClickEvents || e.target === globalThis.observatronHudHost || e.target === globalThis.observatronRegionSelectorHost ||
+        e.target === globalThis.observatronRegionRecordingHost) return;
 
     const el = e.target;
 
@@ -273,7 +261,9 @@ function createScrollEventListener() {
 }
 
 function createDblClickEventListener() {
-  return function() {
+  return function(event) {
+    if (event.target === globalThis.observatronHudHost || event.target === globalThis.observatronRegionSelectorHost ||
+        event.target === globalThis.observatronRegionRecordingHost) return;
     sendDblClickMessage();
   };
 }
@@ -282,12 +272,7 @@ function createDblClickEventListener() {
 var mutationObserver = new MutationObserver(function(mutations) {
    // Only log if observatron is engaged, on correct domain, and option is enabled
    if (!isObservatronEngaged || !onPageMutation) return;
-   if (!engagedDomain) return;
-
   try {
-    const currentDomain = window.location.hostname;
-    if (currentDomain !== engagedDomain) return;
-
     // Serialize mutations to avoid DOM element serialization issues
     var serializedMutations = mutations.map(function(mutation) {
       return {
@@ -423,15 +408,7 @@ function sendAMessageWhenTimeoutComplete( timeoutVariable){
 function sendAMessage( message){
   // Only send if all conditions are met
   if (!isObservatronEngaged) return;
-  if (!engagedDomain) return;
-
-  // Check if current page domain matches engaged domain
   try {
-    const currentDomain = window.location.hostname;
-
-    // TODO: engagedDomain should be a class and support multiple domains
-    if (currentDomain !== engagedDomain) return;
-
     // All checks passed, send the message
     chrome.runtime.sendMessage(message, function(response) {
       // Handle response or errors

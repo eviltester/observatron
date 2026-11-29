@@ -3,7 +3,7 @@
 
   // Import other scripts
  importScripts('observatron_options.js', 'context_menu.js', 'filenames.js', 'shared.js', 'traffic_rules.js',
-   'capture_report.js', 'capture_worker.js', 'accessibility_scan.js');
+   'capture_report.js', 'capture_worker.js', 'accessibility_scan.js', 'hud_status.js');
 
  // Import testable utility functions
  importScripts('note_parser.js', 'geometry_utils.js', 'worker_screenshot_utils.js');
@@ -38,7 +38,10 @@ const brokenAssetOptions = {
 
 // https://developer.chrome.com/extensions/storage
 chrome.storage.onChanged.addListener((changes, namespace) => {
-  optionsReady.then(() => storageHasChanged(changes, namespace));
+  optionsReady.then(() => {
+    storageHasChanged(changes, namespace);
+    if (namespace === 'session') notifyHudAfterReportChanges(changes);
+  });
 });
 
 
@@ -48,11 +51,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.type === 'observatronReadSelectedElement' || request.type === 'observatronTrackElementDevtools' ||
       request.type === 'observatronElementDevtoolsReady') return false;
   if (request.method === 'observatronCapture') return handleCaptureCommand(request, sender, sendResponse);
+  if (request.method === 'openObservatronHudDestination') {
+    if (!isHudPage(sender) || (request.destination !== 'autoNotes' && !Object.hasOwn(hudMonitorDestinations, request.destination))) return false;
+    if (optionsLoaded && !isPageInObservedScope(sender.tab.pendingUrl || sender.url, options)) {
+      sendResponse({error: 'This domain is not monitored by Observatron.'});
+      return false;
+    }
+    openHudDestination(sender.tab.id, request.destination).then(
+      () => sendResponse({success: true}), error => sendResponse({error: error.message})
+    );
+    return true;
+  }
   if (request.method === 'scanResponsiveAccessibility') {
     if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
     const {tabId, pageUrl} = request;
     if (!Number.isInteger(tabId) || !/^https?:\/\//i.test(pageUrl || '')) return false;
-    scanResponsiveAccessibility(tabId, pageUrl).then(
+    optionsReady.then(() => requireObservedPanelTab(tabId, pageUrl)).then(() => scanResponsiveAccessibility(tabId, pageUrl)).then(
       report => sendResponse({success: true, report}), error => sendResponse({error: error.message})
     );
     return true;
@@ -72,10 +86,10 @@ if (chrome && chrome.runtime && chrome.runtime.onSuspend) {
   });
 }
 
-// Enable Disable on click
 chrome.action.onClicked.addListener((tab) => {
-  void changeObservation('toggle', () => tab).catch(error => {
-    console.error('Could not change Observatron engagement:', error);
+  if (tab.id === undefined) return;
+  void chrome.sidePanel.open({tabId: tab.id}).catch(error => {
+    console.warn('Could not open the Observatron side panel:', error.message);
   });
 });
 
@@ -83,10 +97,23 @@ chrome.webNavigation.onCompleted.addListener(details => {
   optionsReady.then(() => configuredOnPageLoad(details));
 });
 
+chrome.webNavigation.onBeforeNavigate.addListener(({tabId, frameId, url}) => {
+  if (frameId === 0) updateCapturePage(tabId, url);
+});
+chrome.webNavigation.onCommitted.addListener(({tabId, frameId, url}) => {
+  if (frameId === 0) updateCapturePage(tabId, url);
+});
+chrome.webNavigation.onErrorOccurred.addListener(({tabId, frameId}) => {
+  if (frameId === 0 && captureSessions.has(tabId)) {
+    void chrome.tabs.get(tabId).then(tab => updateCapturePage(tabId, tab.pendingUrl || tab.url)).catch(() => {});
+  }
+});
+
 chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
    optionsReady.then(() => {
      configuredOnPageUpdated(tabId, changeInfo, tab);
      manageSidepanelOnTabUpdate(tabId, changeInfo, tab);
+     if (changeInfo.url !== undefined) notifyHud(tabId, 'observatronHudVisibilityChanged');
    });
 });
 
@@ -106,7 +133,10 @@ chrome.tabs.onRemoved.addListener(tabId => {
   const reviewKeys = [htmlCommentsReportKey(tabId), accessibilityReportKey(tabId)];
   const noteKeys = reviewKeys.map(reviewNotesActivityKey);
   for (const key of noteKeys) pendingReviewNotes.delete(key);
-  chrome.storage.session.remove([...reviewKeys, ...noteKeys, ...assetKeys]).catch(() => {});
+  Promise.allSettled([hudReads.get(tabId)]).then(() => chrome.storage.session.remove([
+    ...reviewKeys, ...noteKeys, ...assetKeys, hudVisibilityKey(tabId), hudPositionKey(tabId), hudCountsKey(tabId), hudDestinationKey(tabId),
+    regionRecordingRequestKey(tabId)
+  ])).catch(() => {});
 });
 
 // download any form submissions
@@ -146,9 +176,11 @@ async function restoreOptions() {
   try {
     const saved = await chrome.storage.local.get(['observatron', 'observatronEngagedDomain']);
     engagedDomain = saved.observatronEngagedDomain || null;
-    options = Object.assign(new Options(), migratePageReviewOptions(saved.observatron), {engaged: Boolean(engagedDomain)});
+    const migrated = migratePageReviewOptions(saved.observatron);
+    if (migrated.observedDomains === undefined && engagedDomain) migrated.observedDomains = engagedDomain;
+    options = Object.assign(new Options(), migrated, {engaged: Boolean(engagedDomain)});
 
-    if (saved.observatron?.engaged !== options.engaged) {
+    if (saved.observatron?.engaged !== options.engaged || (engagedDomain && saved.observatron?.observedDomains === undefined)) {
       await chrome.storage.local.set({observatron: options});
     }
     await updateActionStatus();
@@ -179,6 +211,9 @@ function storageHasChanged(changes, namespace) {
   if(namespace === "local"){
     if(changes.hasOwnProperty("observatron")){
       options = Object.assign(new Options(), migratePageReviewOptions(changes.observatron.newValue), {engaged: Boolean(engagedDomain)});
+      const {oldValue, newValue} = changes.observatron;
+      if (['limitObservedDomains', 'observedDomains', 'onClickEvents', 'onInputChanges', 'onPageMutation']
+          .some(key => oldValue?.[key] !== newValue?.[key])) notifyEngagementChanged();
     }
   }
 }
@@ -190,7 +225,7 @@ function notifyEngagementChanged(){
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, {
           method: 'observatronStatusChanged',
-          engaged: options.engaged,
+          engaged: isTabOnEngagedDomain(tab.pendingUrl || tab.url),
           domain: engagedDomain,
           onPageMutation: options.onPageMutation,
           onInputChanges: options.onInputChanges,
@@ -214,12 +249,49 @@ function notifyEngagementChanged(){
 //https://stackoverflow.com/questions/13141072/how-to-get-notified-on-window-resize-in-chrome-browser
 function requestMethodHandler(request, sender, sendResponse){
 
+  if (request.method === 'getObservatronHud' || request.method === 'closeObservatronHud') {
+    if (!isHudPage(sender)) return false;
+    const response = request.method === 'getObservatronHud'
+      ? readHud(sender.tab.id, sender.url, isPageInObservedScope(sender.tab.pendingUrl || sender.url, options))
+      : setHudVisibility(sender.tab.id, false).then(() => ({success: true}));
+    response.then(sendResponse, error => sendResponse({error: error.message}));
+    return true;
+  }
+
+  if (request.method === 'saveObservatronHudPosition') {
+    if (!isHudPage(sender) || !request.position) return false;
+    saveHudPosition(sender.tab.id, request.position).then(
+      () => sendResponse({success: true}), error => sendResponse({error: error.message})
+    );
+    return true;
+  }
+
+  if (request.method === 'setObservatronHudVisibility') {
+    if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') || typeof request.visible !== 'boolean') return false;
+    const requireTab = request.visible ? requireObservedPanelTab : requireMatchingPanelTab;
+    requireTab(request.tabId, request.pageUrl).then(tab => setHudVisibility(tab.id, request.visible))
+      .then(() => sendResponse({success: true}), error => sendResponse({error: error.message}));
+    return true;
+  }
+
   if (request.method === 'changeObservation') {
     if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') ||
         !['start', 'stop'].includes(request.action)) return false;
     changeObservation(request.action, () => requireMatchingPanelTab(request.tabId, request.pageUrl)).then(
       () => sendResponse({success: true}), error => sendResponse({error: error.message})
     );
+    return true;
+  }
+
+  if (request.method === 'addObservedDomain') {
+    if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
+    const change = engagementChange.then(async () => {
+      const tab = await requireMatchingPanelTab(request.tabId, request.pageUrl);
+      await saveObservedDomain(observedHostname(tab.url), Boolean(engagedDomain));
+      if (isObservatronEngaged()) configuredOnPageLoad({frameId: 0, tabId: tab.id, url: tab.url});
+    });
+    engagementChange = change.catch(() => {});
+    change.then(() => sendResponse({success: true}), error => sendResponse({error: error.message}));
     return true;
   }
 
@@ -242,13 +314,17 @@ function requestMethodHandler(request, sender, sendResponse){
 
    // Handle brokenLinksFound regardless of engagement status
    if (request.method === 'brokenLinksFound') {
-     if (brokenAssetOutput('Link') === 'notes') void handleBrokenAssets(request.links, 'Link', sender.tab?.id);
+     if (isTabOnEngagedDomain(sender.tab?.pendingUrl || sender.tab?.url) && brokenAssetOutput('Link') === 'notes') {
+       void handleBrokenAssets(request.links, 'Link', sender.tab.id);
+     }
      return false;
    }
 
    // Handle brokenImagesFound regardless of engagement status
    if (request.method === 'brokenImagesFound') {
-     if (brokenAssetOutput('Image') === 'notes') void handleBrokenAssets(request.images, 'Image', sender.tab?.id);
+     if (isTabOnEngagedDomain(sender.tab?.pendingUrl || sender.tab?.url) && brokenAssetOutput('Image') === 'notes') {
+       void handleBrokenAssets(request.images, 'Image', sender.tab.id);
+     }
      return false;
    }
 
@@ -261,7 +337,7 @@ function requestMethodHandler(request, sender, sendResponse){
        pendingBrokenAssetReviews.delete(key);
        chrome.storage.session.remove(key).then(() => sendResponse({success: true}), error => sendResponse({error: error.message}));
      } else {
-       requireMatchingPanelTab(tabId, request.pageUrl).then(tab => {
+       requireObservedPanelTab(tabId, request.pageUrl).then(tab => {
          void reviewBrokenAssets(tab, assetType);
          sendResponse({success: true});
        }, error => sendResponse({error: error.message}));
@@ -272,12 +348,24 @@ function requestMethodHandler(request, sender, sendResponse){
 
   // Handle status requests
   if (request.method === 'getStatus') {
-    sendResponse({engaged: options.engaged, domain: engagedDomain, onClickEvents: options.onClickEvents, onInputChanges: options.onInputChanges, onPageMutation: options.onPageMutation});
+    const tabUrl = sender.tab?.pendingUrl || sender.tab?.url;
+    sendResponse({engaged: tabUrl ? isTabOnEngagedDomain(tabUrl) : options.engaged, domain: engagedDomain,
+      onClickEvents: options.onClickEvents, onInputChanges: options.onInputChanges, onPageMutation: options.onPageMutation});
     return true;
   }
 
+    if (request.method === 'saveRegionRecording') {
+        if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') ||
+            typeof request.video !== 'string' || !request.video.startsWith(`blob:${chrome.runtime.getURL('')}`)) return false;
+        const filename = panelImageFilename(`region_recording_${nextNoteId()}`, 'webm');
+        downloadPanelFile({url: request.video, filename}).then(
+            () => sendResponse({success: true, filename}), error => sendResponse({error: error.message})
+        );
+        return true;
+    }
+
     if (['saveNote', 'takeScreenshot', 'savePage', 'takeElementScreenshot',
-      'capturePanelElementScreenshot'].includes(request.method)) {
+      'capturePanelElementScreenshot', 'captureScreenshotRegion'].includes(request.method)) {
         if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
         handlePanelPageAction(request).then(
             result => sendResponse({success: true, ...result}),
@@ -296,7 +384,7 @@ function requestMethodHandler(request, sender, sendResponse){
 
     // all methods above can be triggered manually
     // below, is automated and the observatron needs to be engaged
-  if(!isObservatronEngaged()){
+  if (!isTabOnEngagedDomain(sender.tab?.pendingUrl || sender.tab?.url)) {
     return false;
   }
 
@@ -312,7 +400,7 @@ function requestMethodHandler(request, sender, sendResponse){
   if (request.method === 'resize') {
     if(options.onResizeEvent){
       console.log("shot on resize");
-      takeScreenshotIfWeCareAboutPage();
+      void takeScreenshotIfWeCareAboutPage(sender.tab.id);
       return false;
     }
   }
@@ -320,7 +408,7 @@ function requestMethodHandler(request, sender, sendResponse){
   if (request.method === 'screenshotdbl') {
     if(options.onDoubleClickShot){
       console.log("shot on doubleclick");
-      takeScreenshotIfWeCareAboutPage();
+      void takeScreenshotIfWeCareAboutPage(sender.tab.id);
       return false;
     }
   }
@@ -328,7 +416,7 @@ function requestMethodHandler(request, sender, sendResponse){
    if (request.method === 'scrolled') {
      if(options.onScrollEvent === true){
        console.log("shot on scrolled");
-       takeScreenshotIfWeCareAboutPage();
+       void takeScreenshotIfWeCareAboutPage(sender.tab.id);
        return false;
      }
    }
@@ -350,15 +438,7 @@ function isObservatronEngaged(){
 }
 
 function isTabOnEngagedDomain(taburl) {
-  return Boolean(engagedDomain) && getHostname(taburl) === engagedDomain;
-}
-
-function getHostname(url) {
-  try {
-    return new URL(url).hostname || null;
-  } catch {
-    return null;
-  }
+  return isObservatronEngaged() && isPageInObservedScope(taburl, options);
 }
 
 
@@ -366,7 +446,7 @@ function getHostname(url) {
 
 function changeObservation(action, getTab) {
   const change = engagementChange.then(async () => {
-    const start = action === 'toggle' ? !isObservatronEngaged() : action === 'start';
+    const start = action === 'start';
     if (start !== isObservatronEngaged()) await setObserving(start ? await getTab() : null);
   });
   engagementChange = change.catch(() => {});
@@ -374,8 +454,8 @@ function changeObservation(action, getTab) {
 }
 
 async function setObserving(tab) {
-  const domain = tab ? getHostname(tab.url) : null;
-  if (tab !== null && (!domain || !/^https?:\/\//i.test(tab.url))) {
+  const domain = tab ? observedHostname(tab.url) : null;
+  if (tab !== null && !domain) {
     throw new Error('Open an HTTP or HTTPS page to start observing.');
   }
 
@@ -387,7 +467,7 @@ async function setObserving(tab) {
     brokenImageHashes: []
   });
   const engaged = Boolean(domain);
-  await chrome.storage.local.set({observatron: {...options, engaged}, observatronEngagedDomain: domain});
+  await saveObservedDomain(domain, engaged, {observatronEngagedDomain: domain});
 
   engagedDomain = domain;
   options.engaged = engaged;
@@ -395,19 +475,24 @@ async function setObserving(tab) {
   await updateActionStatus();
 
   if (engaged) {
-    await showSidePanel(tab.id).catch(error => console.warn('Could not enable the side panel:', error.message));
+    await showSidePanel().catch(error => console.warn('Could not enable the side panel:', error.message));
     configuredOnPageLoad({frameId: 0, tabId: tab.id, url: tab.url});
   }
+}
+
+async function saveObservedDomain(host, engaged, additional = {}) {
+  if (host === '') throw new Error('Open an HTTP or HTTPS page to add its domain.');
+  const {observatron} = await chrome.storage.local.get('observatron');
+  const next = {...options, ...migratePageReviewOptions(observatron), engaged};
+  if (host) next.observedDomains = observedDomainPatterns(`${next.observedDomains}\n${host}`).join('\n');
+  await chrome.storage.local.set({observatron: next, ...additional});
+  options = next;
 }
 
 function updateActionStatus(){
   contextMenus.setObserving(Boolean(engagedDomain));
   const icon = engagedDomain ? 'icons/green.png' : 'icons/red.png';
-  const title = engagedDomain ? `Disengage The Observatron from ${engagedDomain}` : 'Engage The Observatron';
-  return Promise.all([
-    chrome.action.setIcon({path: chrome.runtime.getURL(icon)}),
-    chrome.action.setTitle({title})
-  ]);
+  return chrome.action.setIcon({path: chrome.runtime.getURL(icon)});
 }
 
 function configuredOnPageLoad(anObject){
@@ -442,12 +527,12 @@ function configuredOnPageLoad(anObject){
 
      // Check if the navigation is on the engaged domain
      chrome.tabs.get(anObject.tabId, function(tab) {
-       if (tab && isTabOnEngagedDomain(tab.url)) {
+       if (tab && isTabOnEngagedDomain(tab.pendingUrl || tab.url) && (!anObject.url || anObject.url === tab.url)) {
          if(options.onPageLoad){
            console.log("page load");
            downloadAsLog( "url", anObject, "url");
            saveAsMhtml(anObject.tabId);
-           takeScreenshotIfWeCareAboutPage();
+           void takeScreenshotIfWeCareAboutPage(anObject.tabId);
          }
 
           if (options.onPageLoadDetectHtmlComments && options.htmlCommentsOutput === 'notes') {
@@ -473,16 +558,8 @@ function configuredOnPageLoad(anObject){
    }
 }
 
-async function showSidePanel(tabId){
-
-    var useTabId = tabId;
-    if(useTabId==undefined){
-        const tab = await getCurrentTab();
-        useTabId = tab.id;
-    }
-
+async function showSidePanel(){
     await chrome.sidePanel.setOptions({
-      tabId: useTabId,
       path: 'sidepanel/sidepanel.html',
       enabled: true
       }
@@ -494,11 +571,11 @@ async function showSidePanel(tabId){
 function configuredOnPageUpdated(tabId, changeInfo, tab){
 
    // https://developer.chrome.com/extensions/tabs#event-onUpdated
-   if (!isTabOnEngagedDomain(tab.url)) return;
+   if (!isTabOnEngagedDomain(tab.pendingUrl || tab.url)) return;
 
    if(options.onPageUpdated){
 
-     showSidePanel(tabId).catch(() => {});
+     showSidePanel().catch(() => {});
 
      if(changeInfo.hasOwnProperty("url")){
        downloadAsLog( "url", changeInfo, "url");
@@ -506,7 +583,7 @@ function configuredOnPageUpdated(tabId, changeInfo, tab){
 
      if (changeInfo.status == 'complete') {
        saveAsMhtml(tabId);
-       takeScreenshotIfWeCareAboutPage();
+       void takeScreenshotIfWeCareAboutPage(tabId);
      }
    }
 }
@@ -517,7 +594,7 @@ function manageSidepanelOnTabUpdate(tabId, changeInfo, tab) {
    }
 
    if (sidepanelShown && isTabOnEngagedDomain(tab.url)) {
-     showSidePanel(tabId).catch(() => {});
+     showSidePanel().catch(() => {});
    }
 }
 
@@ -528,7 +605,7 @@ function manageSidepanelOnTabCreate(tab) {
 
    if (sidepanelShown) {
      if (isTabOnEngagedDomain(tab.url)) {
-       showSidePanel(tab.id).catch(() => {});
+       showSidePanel().catch(() => {});
      }
    }
 }
@@ -544,7 +621,7 @@ function manageSidepanelOnTabActivate(tabId) {
        return;
      }
      if (isTabOnEngagedDomain(tab.url)) {
-       showSidePanel(tabId).catch(() => {});
+       showSidePanel().catch(() => {});
      }
    });
 }
@@ -581,7 +658,8 @@ function nextNoteId() {
     return lastNoteId;
 }
 
-function saveNoteFromMessage(noteText, screenshots = [], noteId = nextNoteId()) {
+function saveNoteFromMessage(noteText, screenshots = [], noteId = nextNoteId(), source, locators = readNoteLocators(noteText),
+  recordings = []) {
 
   // is it a special note?
   // ? question
@@ -596,6 +674,9 @@ function saveNoteFromMessage(noteText, screenshots = [], noteId = nextNoteId()) 
    noteToLog.status = isClosableNoteType(noteToLog.type) ? 'open' : 'closed';
 
   noteToLog.screenshots = screenshots;
+  if (recordings.length) noteToLog.recordings = recordings;
+  if (locators.length) noteToLog.locators = locators;
+  if (source === 'monitor') noteToLog.source = 'monitor';
 
   downloadAsLog(noteToLog.type+"_"+noteToLog.id, noteToLog);
   return updateNotes(notes => notes.push(noteToLog));
@@ -668,7 +749,7 @@ async function reviewBrokenAssets(tab, assetType, documentId, automatic = false)
     const report = {id: crypto.randomUUID(), url: tab.url, findings: [], checked: 0, total: 0, running: true, error: ''};
     pendingBrokenAssetReviews.set(key, report.id);
     const isLatest = () => pendingBrokenAssetReviews.get(key) === report.id;
-    const canContinue = () => isLatest() && (!automatic ||
+    const canContinue = () => isLatest() && isPageInObservedScope(tab.url, options) && (!automatic ||
         (brokenAssetOutput(assetType) === 'report' && isTabOnEngagedDomain(tab.url)));
     const publish = () => chrome.storage.session.set({[key]: report});
 
@@ -684,6 +765,8 @@ async function reviewBrokenAssets(tab, assetType, documentId, automatic = false)
         if (canContinue() && report.total) await publish();
 
         for (const asset of assets) {
+            if (!canContinue()) break;
+            await requireObservedPanelTab(tab.id, tab.url);
             if (!canContinue()) break;
             const {headStatus, getStatus, broken, delay} = await checkBrokenAsset(asset.url, assetType);
             if (!canContinue()) break;
@@ -828,6 +911,12 @@ async function processBrokenAssetQueue(assetType) {
     }
 
     const asset = queue.shift(); // Process first item
+    const tab = await chrome.tabs.get(asset.tabId).catch(() => undefined);
+    if (brokenAssetOutput(assetType) !== 'notes' || !isTabOnEngagedDomain(asset.source) ||
+        (tab?.pendingUrl || tab?.url) !== asset.source) {
+        await chrome.storage.session.set({[queueKey]: queue});
+        return processBrokenAssetQueue(assetType);
+    }
     console.log('Observatron: Processing', assetType + ':', asset.url, 'from', asset.source);
 
     const {headStatus, getStatus, broken, delay} = await checkBrokenAsset(asset.url, assetType);
@@ -957,8 +1046,9 @@ function logAccessibilityAutoNote({url, violations, needsReview}) {
         findings.push(`\n${label} (${rules.length})`);
         for (const {help, id, elements} of rules) {
             findings.push(`- ${help} (${id})`);
-            for (const {selector, guidance} of elements) {
-                findings.push(`  - ${selector}${guidance ? ` — ${guidance.replace(/\s+/g, ' ')}` : ''}`);
+            for (const element of elements) {
+                findings.push(formatNoteLocator(accessibilityNoteLocator(url, element)));
+                if (element.guidance) findings.push(`  - ${element.guidance.replace(/\s+/g, ' ')}`);
             }
         }
     }
@@ -972,16 +1062,10 @@ function logEvent(event) {
 }
 
 
-function saveComments() {
-  getCurrentTab().then(function(tab){
-          chrome.tabs.sendMessage(tab.id, { method: 'scanCommentsForSave' }, function(response) {
-              if (response) {
-                  saveCommentsAsMarkdown(response.comments, response.url).catch(error => {
-                      console.warn('Could not save HTML comments:', error.message);
-                  });
-              }
-          });
-    });
+async function saveComments(tab) {
+  await requireObservedPanelTab(tab?.id, tab?.url);
+  const response = await chrome.tabs.sendMessage(tab.id, {method: 'scanCommentsForSave'}, {frameId: 0});
+  if (response?.url === tab.url) await saveCommentsAsMarkdown(response.comments, response.url);
 }
 
 
@@ -1040,36 +1124,13 @@ function downloadMHTML(mhtmlData){
 
 }
 
-function downloadPostForm(details){
-  if(!isObservatronEngaged()){
-    return;
-  }
-
-  if(!options.onPostSubmit){
-    return;
-  }
-
-  // Check if the request is from the engaged domain
-  try {
-    const requestDomain = new URL(details.url).hostname;
-    if (requestDomain !== engagedDomain) {
-      return;
-    }
-  } catch (e) {
-    return;
-  }
-
-  if(details.method == "POST"){
-    console.log(JSON.stringify(details));
-
-    logThis = {};
-    logThis.url = details.url;
-    logThis.method = details.method;
-    if(details.requestBody){
-      logThis.formData = details.requestBody.formData;
-      downloadAsLog("form_post", logThis);
-    }
-  }
+async function downloadPostForm(details) {
+  if (!isObservatronEngaged() || !options.onPostSubmit || details.method !== 'POST' ||
+      !details.requestBody || details.tabId < 0) return;
+  const tab = await chrome.tabs.get(details.tabId).catch(() => undefined);
+  if (!tab || !options.onPostSubmit || !isTabOnEngagedDomain(details.type === 'main_frame'
+    ? details.url : tab.pendingUrl || tab.url)) return;
+  downloadAsLog('form_post', {url: details.url, method: details.method, formData: details.requestBody.formData});
 }
 
 function downloadAsLog(fileNameAppend, objectToWrite, attribute){
@@ -1107,32 +1168,15 @@ function downloadAsLog(fileNameAppend, objectToWrite, attribute){
   
 }
 
-var width, height;
-
-function takeScreenshotIfWeCareAboutPage(){
-
-      // Some pages do not screenshot well,
-      // e.g. apps and options so we do not care about those
-      chrome.tabs.query({ currentWindow: true, active: true }, function(tabs){
-
-        /* check if it is a tab we care about i.e. not apps or devtools */
-        if(tabs[0]==undefined){
-          return;
-        }
-        if(!tabs[0].hasOwnProperty("id")){
-          return;
-        }
-        if(tabs[0].id==chrome.tabs.TAB_ID_NONE){
-          return;
-        }
-
-        // Check if tab is on the engaged domain
-        if (!isTabOnEngagedDomain(tabs[0].url)) {
-          return;
-        }
-
-        downloadScreenshot();
-      });
+async function takeScreenshotIfWeCareAboutPage(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.active && isTabOnEngagedDomain(tab.pendingUrl || tab.url)) {
+      await handlePanelPageAction({method: 'takeScreenshot', tabId, pageUrl: tab.url});
+    }
+  } catch (error) {
+    console.debug('Could not capture the observed page:', error.message);
+  }
 }
 
 
@@ -1154,8 +1198,14 @@ async function requireMatchingPanelTab(tabId, pageUrl) {
   return tab;
 }
 
-async function capturePanelTab(tabId, pageUrl, format) {
+async function requireObservedPanelTab(tabId, pageUrl) {
   const tab = await requireMatchingPanelTab(tabId, pageUrl);
+  if (!isPageInObservedScope(tab.url, options)) throw new Error('This domain is not monitored by Observatron.');
+  return tab;
+}
+
+async function capturePanelTab(tabId, pageUrl, format, {prepare, verify} = {}) {
+  const tab = await requireObservedPanelTab(tabId, pageUrl);
   if (!tab.active) throw new Error('Activate the target page before taking its screenshot.');
 
   let switched = false;
@@ -1164,8 +1214,11 @@ async function capturePanelTab(tabId, pageUrl, format) {
   };
   chrome.tabs.onActivated.addListener(onActivated);
   try {
+    if (prepare) await prepare();
+    if (switched) throw new Error('The active tab changed during capture. Try again.');
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format});
-    const current = await requireMatchingPanelTab(tabId, pageUrl);
+    if (verify) await verify();
+    const current = await requireObservedPanelTab(tabId, pageUrl);
     if (switched || !current.active) throw new Error('The active tab changed during capture. Try again.');
     return {dataUrl, tab};
   } finally {
@@ -1173,15 +1226,71 @@ async function capturePanelTab(tabId, pageUrl, format) {
   }
 }
 
+async function captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion) {
+  const {id, documentId, rect, viewport} = selection || {};
+  if (!id || !documentId || !rect || !viewport) throw new Error('Select a region in the current page first.');
+  const target = {tabId, documentIds: [documentId]};
+  async function check(method) {
+    const [{result} = {}] = await chrome.scripting.executeScript({
+      target, args: [method, id, pageUrl, viewport],
+      func: (action, captureId, url, expected) => globalThis.observatronRegionTools?.[action](captureId, url, expected)
+    }).catch(() => []);
+    if (!result) throw new Error('The page or viewport changed before the region was captured. Select the region again.');
+  }
+
+  let dataUrl;
+  try {
+    ({dataUrl} = await capturePanelTab(tabId, pageUrl, 'png', {
+      prepare: () => check('prepare'), verify: () => check('verify')
+    }));
+  } finally {
+    await chrome.scripting.executeScript({target, args: [id],
+      func: captureId => { globalThis.observatronRegionTools?.restore(captureId); }
+    }).catch(() => {});
+  }
+  const {image, pixels} = await cropRegionScreenshot(dataUrl, rect, viewport);
+  if (!downloadRegion) return {image, width: pixels.width, height: pixels.height};
+
+  const timestamp = new Date().toISOString();
+  const filename = panelImageFilename(`region_screenshot_${nextNoteId()}`, 'png');
+  await downloadPanelFile({url: image, filename});
+  const event = {eventType: 'regionScreenshot', url: pageUrl, timestamp, rect, pixels, screenshot: filename};
+  const json = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(event))}`;
+  try {
+    await downloadPanelFile({url: json, filename: filename.replace(/\.png$/, '.json')});
+  } catch (error) {
+    return {filename, warning: `Region PNG saved. Could not save the event JSON. ${error.message}`};
+  }
+  return {filename};
+}
+
+async function downloadPanelFile(asset) {
+  const id = await chrome.downloads.download(asset);
+  return new Promise((resolve, reject) => {
+    function finish(state, error) {
+      if (state === 'in_progress') return;
+      chrome.downloads.onChanged.removeListener(onChanged);
+      if (state === 'complete') resolve();
+      else reject(new Error(error ? `Chrome interrupted the download (${error}).` : 'Chrome did not finish the download.'));
+    }
+    function onChanged(change) {
+      if (change.id === id && change.state?.current) finish(change.state.current, change.error?.current);
+    }
+    chrome.downloads.onChanged.addListener(onChanged);
+    chrome.downloads.search({id}).then(([item]) => finish(item?.state, item?.error), () => finish());
+  });
+}
+
 async function captureSelectedElement(tabId, pageUrl, element) {
-  await requireMatchingPanelTab(tabId, pageUrl);
-  if ((!element?.selector && !element?.finding) || element.pageUrl !== pageUrl) {
+  await requireObservedPanelTab(tabId, pageUrl);
+  if ((!element?.selector && !element?.finding && !element?.selectors?.length) || element.pageUrl !== pageUrl) {
     throw new Error('Select an element on the target page before taking its screenshot.');
   }
   if (element.inShadowRoot) throw new Error('This element is inside a shadow root. Use Take Screenshot to capture the page.');
   const {rect, problem, documentId} = await new Promise(resolve => getUpdatedRect(element.selector || '', tabId,
     (rect, problem, documentId) => resolve({rect, problem, documentId}), {
-    pageUrl, elementUrl: element.elementUrl, inFrame: element.inFrame, finding: element.finding, singleMatch: element.singleMatch
+    pageUrl, elementUrl: element.elementUrl, inFrame: element.inFrame, finding: element.finding,
+    selectors: element.selectors, singleMatch: element.singleMatch
   }));
   if (problem) throw new Error(problem);
   if (!rect) throw new Error(element.inFrame
@@ -1202,9 +1311,11 @@ function panelScreenshotAsset({dataUrl, tab}, suffix = '') {
   return {url: dataUrl, filename: panelImageFilename('screenshot' + dimensions + suffix, 'jpg')};
 }
 
-async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot, element}) {
+async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot,
+  element, source, selection, downloadRegion, regionAttachments = [], captureLocatorScreenshots, locatorFindings, recordings}) {
+  if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true);
   if (method === 'savePage') {
-    await requireMatchingPanelTab(tabId, pageUrl);
+    await requireObservedPanelTab(tabId, pageUrl);
     saveAsMhtml(tabId);
     return;
   }
@@ -1219,12 +1330,13 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
   }
 
   const noteId = nextNoteId();
+  const locators = readNoteLocators(noteText);
   const screenshots = [];
   const attachmentErrors = [];
-  async function attachScreenshot(label, makeAsset) {
+  async function attachScreenshot(label, makeAsset, download = asset => chrome.downloads.download(asset)) {
     try {
       const asset = await makeAsset();
-      await chrome.downloads.download(asset);
+      await download(asset);
       screenshots.push(asset.filename);
     } catch (error) {
       attachmentErrors.push(`Could not attach the ${label} screenshot. ${error.message}`);
@@ -1240,58 +1352,30 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
       filename: panelImageFilename('element_screenshot_note_' + noteId, 'png')
     }));
   }
-  await saveNoteFromMessage(noteText, screenshots, noteId);
+  if (captureLocatorScreenshots) {
+    let capturedOrAttempted = capturePageScreenshot || withScreenshot || withElementScreenshot || Boolean(element);
+    for (const [index, locator] of locators.entries()) {
+      const label = `locator (${locator.selectors.join(' → ')})`;
+      await attachScreenshot(label, async () => {
+        if (locator.pageUrl !== pageUrl) throw new Error(`Open ${locator.pageUrl} to capture this locator.`);
+        // Chrome permits two visible-tab captures per second.
+        if (capturedOrAttempted) await new Promise(resolve => setTimeout(resolve, 550));
+        capturedOrAttempted = true;
+        const url = await captureSelectedElement(tabId, pageUrl, {
+          ...locator, elementUrl: pageUrl, finding: locatorFindings?.[formatNoteLocator(locator)]
+        });
+        return {url, filename: panelImageFilename(`locator_screenshot_${index + 1}_note_${noteId}`, 'png')};
+      }, downloadPanelFile);
+    }
+  }
+  for (const [index, url] of regionAttachments.entries()) {
+    await attachScreenshot(`region ${index + 1}`, async () => {
+      if (typeof url !== 'string' || !url.startsWith(`blob:${chrome.runtime.getURL('')}`)) {
+        throw new Error('The captured image is no longer in the draft.');
+      }
+      return {url, filename: panelImageFilename(`region_screenshot_${index + 1}_note_${noteId}`, 'png')};
+    }, downloadPanelFile);
+  }
+  await saveNoteFromMessage(noteText, screenshots, noteId, source, locators, recordings);
   return {attachmentErrors};
-}
-
-function downloadScreenshot(additionalPrefix){
-
-    chrome.tabs.captureVisibleTab(function(screenshotUrl) {
-
-        if(screenshotUrl==undefined){
-          console.log("screenshotUrl is undefined");
-            // https://stackoverflow.com/questions/28431505/unchecked-runtime-lasterror-when-using-chrome-api
-            if(chrome.runtime.lastError) {
-                console.warn("An error occurred in capture visible tab " + chrome.runtime.lastError.message);
-            }
-          return;
-        }
-
-
-        //https://stackoverflow.com/questions/6718256/how-do-you-use-chrome-tabs-getcurrent-to-get-the-page-object-in-a-chrome-extensi
-        // , active: true  not necessarily the active tab, just the current
-        chrome.tabs.query({ currentWindow: true, active: true }, function (tabs) {
-          //console.log(tabs);
-          width = tabs[0].width;
-          height = tabs[0].height;
-        });
-
-        //console.log(screenshotUrl);
-
-        // sometimes we don't get the width height, so if that happens don't write out the width height
-
-
-        var dimensions = "";
-        
-        if(width !== undefined && height !== undefined){
-          dimensions = "-" + width + "x" + height;
-        }
-        
-        var relatedPrefix = "";  // is this screenshot related to something?
-        if(additionalPrefix!==undefined){
-            relatedPrefix = additionalPrefix;
-        }
-
-        var downloadFileName = getFileName(options.filepath, options.fileprefix, "screenshot"+dimensions+relatedPrefix, "jpg", options.sessionName, options.folderStructure);
-
-
-        chrome.downloads.download(
-              {
-                url: screenshotUrl, 
-                filename: downloadFileName
-              },function(downloadId){
-                console.log("downloaded as " + downloadFileName);
-        });
-
-    });
 }

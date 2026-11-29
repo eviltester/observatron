@@ -50,7 +50,7 @@
             add.type = 'button';
             add.textContent = 'Add to Note Draft';
             add.setAttribute('aria-label', `Add to Note Draft (comment ${index + 1})`);
-            add.addEventListener('click', () => appendToNoteDraft(`HTML comment\nPage: ${url}\n\n${comment}`));
+            add.addEventListener('click', () => appendToMonitorNoteDraft(`HTML comment\nPage: ${url}\n\n${comment}`));
             item.append(pre, add);
             findings.append(item);
         }
@@ -76,7 +76,7 @@
         status.textContent = 'Scanning for HTML comments…';
 
         try {
-            const tab = await requirePanelTab();
+            const tab = await requireObservedPanelTarget();
             const result = await chrome.tabs.sendMessage(tab.id, {method: 'scanCommentsForSave'}, {frameId: 0});
             if (result?.url !== tab.url) throw new Error('The target page changed. Run the check again.');
             await pageReport.save(tab, result);

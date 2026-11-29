@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 // Import function from extracted module
-import { getSpecialNoteTypeFromString } from '../../chrome/javascript/note_parser.js'
+import { formatNoteLocator, getSpecialNoteTypeFromString, readNoteLocators } from '../../chrome/javascript/note_parser.js'
 
 describe('note_parser.js - getSpecialNoteTypeFromString', () => {
     // Pattern: Import actual application code, not copy/paste
@@ -97,5 +97,25 @@ describe('note_parser.js - getSpecialNoteTypeFromString', () => {
         const result = getSpecialNoteTypeFromString('@email is user@test.com')
         expect(result.type).toBe('email') // @email is first word
         expect(result.text).toBe('is user@test.com')
+    })
+})
+
+describe('note locators', () => {
+    it('reads and deduplicates typed locators without losing selector boundaries or quotes', () => {
+        const locator = {pageUrl: 'https://example.test/form#signup', selectors: ['#signup', 'button[part="save → send"]']}
+        const line = formatNoteLocator(locator)
+
+        expect(readNoteLocators(`! ${line}\r\n\r\n${line}`)).toEqual([locator])
+    })
+
+    it('skips incomplete and invalid lines while keeping valid locators', () => {
+        const note = [
+            'Element locator: {',
+            'Element locator: {"pageUrl":"https://example.test/","selectors":[]}',
+            'Element locator: {"pageUrl":"file:///test","selectors":["#save"]}',
+            'Element locator: {"pageUrl":"https://example.test","selectors":["#save"]}'
+        ].join('\n')
+
+        expect(readNoteLocators(note)).toEqual([{pageUrl: 'https://example.test/', selectors: ['#save']}])
     })
 })

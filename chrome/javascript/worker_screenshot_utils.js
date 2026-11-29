@@ -20,16 +20,21 @@ function getUpdatedRect(selector, tabId, callback, scope) {
         if (scan?.id !== scanId) return {error: 'This report is out of date. Run the check again.'};
         element = scan.elements[index]?.deref();
         if (!element?.isConnected) return {error: 'The reported element is no longer available. Run the check again.'};
-      } else if (scope?.singleMatch) {
-        let matches;
-        try {
-          matches = document.querySelectorAll(selector);
-        } catch {
-          return {error: 'Enter a valid CSS selector.'};
+      } else if (scope?.selectors || scope?.singleMatch) {
+        let root = document;
+        for (const part of scope.selectors ?? [selector]) {
+          if (!root) return {error: 'The locator could not enter an open shadow root.'};
+          let matches;
+          try {
+            matches = root.querySelectorAll(part);
+          } catch {
+            return {error: 'Enter a valid CSS selector.'};
+          }
+          if (!matches.length) return {error: 'The CSS selector did not match any element.'};
+          if (matches.length > 1) return {error: `The CSS selector matched ${matches.length} elements. Use a selector that matches just one.`};
+          [element] = matches;
+          root = element.shadowRoot;
         }
-        if (!matches.length) return {error: 'The CSS selector did not match any element in the main document.'};
-        if (matches.length > 1) return {error: `The CSS selector matched ${matches.length} elements. Use a selector that matches just one.`};
-        [element] = matches;
       } else {
         if (!selector?.trim()) return null;
         try {
@@ -129,6 +134,28 @@ function cropElementScreenshot(dataURL, rect, tabId, callback, documentId) {
     }),
     args: [dataURL, rect.left, rect.top, rect.width, rect.height]
   }, results => callback(chrome.runtime.lastError ? null : results?.[0]?.result || null));
+}
+
+async function cropRegionScreenshot(dataUrl, rect, viewport) {
+  const response = await fetch(dataUrl);
+  const bitmap = await createImageBitmap(await response.blob());
+  try {
+    const pixels = regionPixelBounds(rect, viewport, bitmap.width, bitmap.height);
+    if (!pixels) throw new Error('Select a region inside the visible page.');
+    const {left, top, width, height} = pixels;
+    const canvas = new OffscreenCanvas(width, height);
+    canvas.getContext('2d').drawImage(bitmap, left, top, width, height, 0, 0, width, height);
+    const png = await canvas.convertToBlob({type: 'image/png'});
+    const image = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(png);
+    });
+    return {image, pixels};
+  } finally {
+    bitmap.close();
+  }
 }
 
 if (typeof module !== 'undefined' && module.exports) {

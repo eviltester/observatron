@@ -9,6 +9,7 @@ const panelHtml = readFileSync(resolve(panelPath, 'sidepanel.html'), 'utf8')
 const monitorScript = readFileSync(resolve(panelPath, 'capture_monitors.js'), 'utf8')
 const monitorTabsScript = readFileSync(resolve(panelPath, 'monitor-tabs.js'), 'utf8')
 const rulesScript = readFileSync(resolve(panelPath, '../javascript/traffic_rules.js'), 'utf8')
+const optionsScript = readFileSync(resolve(panelPath, '../javascript/observatron_options.js'), 'utf8')
 const reportScript = readFileSync(resolve(panelPath, '../javascript/capture_report.js'), 'utf8')
 const workerScript = readFileSync(resolve(panelPath, '../javascript/capture_worker.js'), 'utf8')
 const accessibilityScanScript = readFileSync(resolve(panelPath, '../javascript/accessibility_scan.js'), 'utf8')
@@ -26,7 +27,7 @@ function captureEnvironment(savedRules, initialOptions = {}) {
   const snapshots = {}
   const entries = new Map()
   let nextRequest = 0
-  let options = initialOptions
+  let options = {limitObservedDomains: false, ...initialOptions}
   const saveNoteFromMessage = vi.fn().mockResolvedValue(undefined)
   const chrome = {
     tabs: {
@@ -39,13 +40,13 @@ function captureEnvironment(savedRules, initialOptions = {}) {
       local: {get: vi.fn(async () => ({observatronTrafficRules: savedRules, observatron: options}))},
       session: {
         get: async key => ({[key]: snapshots[key]}),
-        set: async values => {
+        set: vi.fn(async values => {
           for (const [key, val] of Object.entries(values)) {
             const snapshot = JSON.parse(JSON.stringify(val))
             snapshots[key] = snapshot
             changes.emit({[key]: {newValue: snapshot}}, 'session')
           }
-        },
+        }),
         remove: async key => {
           delete snapshots[key]
           changes.emit({[key]: {newValue: undefined}}, 'session')
@@ -56,6 +57,7 @@ function captureEnvironment(savedRules, initialOptions = {}) {
       onEvent: event(), onDetach: event(),
       attach: vi.fn().mockResolvedValue(undefined), detach: vi.fn().mockResolvedValue(undefined),
       sendCommand: vi.fn((target, method, params) => {
+        if (method === 'Page.getFrameTree') return Promise.resolve({frameTree: {frame: {id: 'root-frame'}}})
         if (method === 'Network.getResponseBody') {
           return new Promise(resolve => entries.get(params.requestId).getContent((body, encoding) =>
             resolve({body, base64Encoded: encoding === 'base64'})))
@@ -64,8 +66,8 @@ function captureEnvironment(savedRules, initialOptions = {}) {
       })
     }
   }
-  const {handle, scanResponsiveAccessibility} = runInNewContext(
-    `${rulesScript}\n${reportScript}\n${workerScript}\n${accessibilityScanScript}\n({handle: handleCaptureCommand, scanResponsiveAccessibility})`,
+  const {handle, scanResponsiveAccessibility, updateCapturePage} = runInNewContext(
+    `${optionsScript}\n${rulesScript}\n${reportScript}\n${workerScript}\n${accessibilityScanScript}\n({handle: handleCaptureCommand, scanResponsiveAccessibility, updateCapturePage})`,
     {chrome, URL, crypto, Date, setTimeout, clearTimeout, console, saveNoteFromMessage})
   chrome.runtime.sendMessage = vi.fn(request => {
     if (request.method === 'changeSavedTrafficRules') return Promise.resolve({success: true})
@@ -73,11 +75,11 @@ function captureEnvironment(savedRules, initialOptions = {}) {
   })
   const emit = (method, params, tabId = 7, sessionId) => chrome.debugger.onEvent.emit({tabId, sessionId}, method, params)
   return {
-    chrome, emit, saveNoteFromMessage, scanResponsiveAccessibility,
+    chrome, emit, saveNoteFromMessage, scanResponsiveAccessibility, updateCapturePage,
     setOptions(next) {
       const oldValue = options
-      options = next
-      changes.emit({observatron: {oldValue, newValue: next}}, 'local')
+      options = {limitObservedDomains: false, ...next}
+      changes.emit({observatron: {oldValue, newValue: options}}, 'local')
     },
     finish(entry, tabId = 7, sessionId) {
       const requestId = String(++nextRequest)
@@ -137,7 +139,7 @@ function openMonitor(inDevTools = true, savedRules = [], environment = captureEn
   const devtools = inDevTools ? {inspectedWindow: {tabId: 7}} : undefined
   const {chrome} = environment
   runInNewContext(`${rulesScript}\n${reportScript}\n${monitorTabsScript}\n${monitorScript}`,
-    {document, appendToNoteDraft, URL, chrome: {...chrome, devtools}})
+    {document, appendToMonitorNoteDraft: appendToNoteDraft, URL, chrome: {...chrome, devtools}})
 
   return {
     environment,
@@ -150,6 +152,7 @@ function openMonitor(inDevTools = true, savedRules = [], environment = captureEn
     runtime: chrome.runtime,
     appendToNoteDraft,
     rules: document.getElementById('traffic-rules'),
+    trafficIgnore: document.getElementById('traffic-ignored-urls'),
     includeSaved: document.getElementById('include-saved-traffic-rules'),
     save: document.getElementById('save-selected-traffic-rules'),
     saveStatus: document.getElementById('traffic-save-status'),
@@ -158,6 +161,7 @@ function openMonitor(inDevTools = true, savedRules = [], environment = captureEn
     status: document.getElementById('traffic-status'),
     matches: document.getElementById('traffic-matches'),
     networkToggle: document.getElementById('toggle-network-errors-monitor'),
+    networkIgnore: document.getElementById('network-errors-ignored-urls'),
     networkClear: document.getElementById('clear-network-errors-results'),
     networkResults: document.getElementById('network-errors-results'),
     networkStatus: document.getElementById('network-errors-status'),
@@ -506,12 +510,17 @@ it('reports network errors independently of Traffic while sharing the Network do
 })
 
 it('saves automatic network errors as AutoNotes and switches to reports without restarting', async () => {
-  const environment = captureEnvironment([], {autoNetworkErrors: true, networkErrorsOutput: 'notes'})
+  const environment = captureEnvironment([], {
+    autoNetworkErrors: true, networkErrorsOutput: 'notes', networkErrorsIgnoredUrls: '?/ignored'
+  })
   const panel = openMonitor(false, [], environment)
   const {chrome, emit, saveNoteFromMessage} = environment
   const request = {method: 'GET', url: 'https://staging.example.test/missing'}
   await vi.waitFor(() => expect(panel.networkStatus.textContent).toContain('New errors are saved as AutoNotes.'))
   expect(panel.networkToggle.disabled).toBe(true)
+  emit('Network.requestWillBeSent', {requestId: 'ignored', request: {...request, url: 'https://staging.example.test/ignored'}})
+  emit('Network.responseReceived', {requestId: 'ignored', response: {status: 404}})
+  expect(saveNoteFromMessage).not.toHaveBeenCalled()
   emit('Network.requestWillBeSent', {requestId: '1', request})
   emit('Network.responseReceived', {requestId: '1', response: {status: 404}})
   expect(saveNoteFromMessage).toHaveBeenCalledWith(expect.stringContaining(`@AutoNote Network Error · HTTP 404\nGET ${request.url}`))
@@ -525,6 +534,96 @@ it('saves automatic network errors as AutoNotes and switches to reports without 
   expect(saveNoteFromMessage).toHaveBeenCalledOnce()
   expect(chrome.debugger.attach).toHaveBeenCalledOnce()
   expect(chrome.debugger.detach).not.toHaveBeenCalled()
+})
+
+it('validates exact, partial, quoted and regex URL ignore patterns', () => {
+  const compile = runInNewContext(`${rulesScript}\ncompileIgnoredUrls`)
+  const [exact, quoted, partial, regex] = compile('https://example.test/health\r\n\r\n"https://example.test/health?ok=1"\r\n? /pixel\r\n* ^https://[^/]+/retry$')
+  expect(exact('https://example.test/health')).toBe(true)
+  expect(exact('https://example.test/health?ok=1')).toBe(false)
+  expect(quoted('https://example.test/health?ok=1')).toBe(true)
+  expect(quoted('https://example.test/health?ok=11')).toBe(false)
+  expect(partial('https://another.test/track/pixel?ok=1')).toBe(true)
+  expect(partial('https://another.test/track/Pixel')).toBe(false)
+  expect(regex('https://another.test/retry')).toBe(true)
+  expect(regex('https://another.test/retry?ok=1')).toBe(false)
+  expect(() => compile('?/health\n* [')).toThrow(/regular expression on line 2/i)
+  expect(() => compile('"https://example.test/health')).toThrow(/quoted URL on line 1/i)
+  expect(() => compile('?')).toThrow(/URL pattern on line 1/i)
+})
+
+it('keeps per-monitor ignores separate and applies saved changes to a running manual monitor', async () => {
+  const environment = captureEnvironment([], {trafficIgnoredUrls: '?/traffic-saved'})
+  const panel = openMonitor(false, [], environment)
+  await panel.ready()
+  panel.rules.value = 'Marker = example-marker'
+  panel.trafficIgnore.value = 'https://staging.example.test/traffic-local'
+  panel.networkIgnore.value = '* /errors-local$'
+  await panel.start()
+  panel.networkToggle.click()
+  await vi.waitFor(() => expect(panel.networkToggle.textContent).toBe('Stop Monitoring'))
+
+  const send = path => {
+    const entry = trafficEntry('example-marker')
+    entry.request.url = `https://staging.example.test/${path}`
+    entry.response.status = 404
+    entry.getContent.mockImplementation(callback => callback('', undefined))
+    panel.finish(entry)
+    return entry
+  }
+  const saved = send('traffic-saved?query=1')
+  const local = send('traffic-local')
+  send('traffic-local?query=1')
+  send('errors-local')
+  await vi.waitFor(() => expect(panel.networkResults.childElementCount).toBe(3))
+  expect(panel.matches.childElementCount).toBe(2)
+  expect(panel.networkResults.textContent).not.toContain('errors-local')
+  expect(saved.getContent).not.toHaveBeenCalled()
+  expect(local.getContent).not.toHaveBeenCalled()
+
+  const reportWrites = environment.chrome.storage.session.set.mock.calls.length
+  environment.setOptions({trafficIgnoredUrls: '?/traffic-saved\n?/new-ignore', networkErrorsIgnoredUrls: '?/new-ignore'})
+  await vi.waitFor(() => expect(environment.chrome.storage.session.set).toHaveBeenCalledTimes(reportWrites + 1))
+  const ignored = send('new-ignore')
+  send('visible')
+  await vi.waitFor(() => expect(panel.networkResults.childElementCount).toBe(4))
+  expect(panel.matches.childElementCount).toBe(3)
+  expect(ignored.getContent).not.toHaveBeenCalled()
+  expect(environment.chrome.debugger.attach).toHaveBeenCalledOnce()
+})
+
+it('filters network capture by the top-level tab across navigation while retaining third-party traffic', async () => {
+  const environment = captureEnvironment([], {limitObservedDomains: true, observedDomains: 'example.test'})
+  const {emit, updateCapturePage} = environment
+  const panel = openMonitor(false, [], environment)
+  await panel.ready()
+  panel.rules.value = 'Marker = example-marker'
+  await panel.start()
+  panel.networkToggle.click()
+  await vi.waitFor(() => expect(panel.networkToggle.textContent).toBe('Stop Monitoring'))
+
+  function sendThirdParty(path) {
+    const entry = trafficEntry('example-marker')
+    entry.request.url = `https://third-party.test/${path}`
+    entry.response.status = 503
+    entry.getContent.mockImplementation(callback => callback('', undefined))
+    panel.finish(entry)
+    return entry
+  }
+
+  sendThirdParty('allowed')
+  await vi.waitFor(() => expect(panel.matches.childElementCount).toBe(1))
+  expect(panel.networkResults.childElementCount).toBe(1)
+  updateCapturePage(7, 'https://staging.example.test/redirect')
+  emit('Network.requestWillBeSent', {requestId: 'nav', type: 'Document', frameId: 'root-frame',
+    request: {url: 'https://outside.test/example.test', method: 'GET'}})
+  const ignored = sendThirdParty('excluded')
+  updateCapturePage(7, 'https://another.example.test/')
+  sendThirdParty('resumed')
+  await vi.waitFor(() => expect(panel.matches.childElementCount).toBe(2))
+  expect(panel.networkResults.childElementCount).toBe(2)
+  expect(panel.networkResults.textContent).not.toContain('excluded')
+  expect(ignored.getContent).not.toHaveBeenCalled()
 })
 
 it('scans each responsive width in the same document and restores the viewport after a scan failure', async () => {

@@ -33,7 +33,7 @@ const monitorTabs = (() => {
     const overviewSpinner = document.querySelector('#monitors-tab .review-spinner');
     let overviewColorIndex = -1;
 
-    bindTabNavigation(tabs, selected => {
+    function selectTab(selected) {
         for (const view of views.values()) {
             const active = view.tab === selected;
             view.tab.setAttribute('aria-selected', String(active));
@@ -41,7 +41,9 @@ const monitorTabs = (() => {
             view.panel.hidden = !active;
         }
         selected.focus({preventScroll: true});
-    });
+    }
+
+    bindTabNavigation(tabs, selectTab);
 
     function updateBadge(badge, count, colorIndex) {
         const color = count ? captureResultColors[colorIndex] : '';
@@ -52,6 +54,10 @@ const monitorTabs = (() => {
     }
 
     return {
+        select(panelId) {
+            const view = views.get(panelId);
+            if (view) selectTab(view.tab);
+        },
         setCount(panelId, count, latest) {
             const view = views.get(panelId);
             if (count && (count > view.count || view.latest !== latest)) {

@@ -2,6 +2,38 @@
 
 const savedTrafficRulesKey = 'observatronTrafficRules';
 const changeSavedTrafficRulesMethod = 'changeSavedTrafficRules';
+const networkIgnoreOptions = {traffic: 'trafficIgnoredUrls', 'network-errors': 'networkErrorsIgnoredUrls'};
+
+function compileIgnoredUrls(input = '') {
+    const matches = [];
+    for (const [index, line] of input.split(/\r?\n/).entries()) {
+        const value = line.trim();
+        if (!value) continue;
+
+        const prefix = value[0];
+        const location = `on line ${index + 1}`;
+        const marked = prefix === '?' || prefix === '*';
+        if (prefix === '"' && !isQuotedTrafficValue(value)) {
+            throw new Error(`Close the quoted URL ${location}.`);
+        }
+
+        const text = marked ? value.slice(1).trim() : prefix === '"' ? value.slice(1, -1) : value;
+        if (!text) throw new Error(`Enter a URL pattern ${location}.`);
+        if (prefix === '*') {
+            try {
+                const regex = new RegExp(text);
+                matches.push(url => regex.test(url));
+            } catch (error) {
+                throw new Error(`Invalid URL regular expression ${location}. ${error.message}`);
+            }
+        } else if (prefix === '?') {
+            matches.push(url => url.includes(text));
+        } else {
+            matches.push(url => url === text);
+        }
+    }
+    return matches;
+}
 
 function parseTrafficRules(input) {
     const rules = [];

@@ -28,6 +28,7 @@ function ContextMenus() {
                 {id: 'stopObserving', title: 'Stop Observing', enabled: observing},
                 {id: 'showOptionsNow', title: 'Options'},
                 {id: 'takeScreenshotNow', title: 'Take Screenshot Now', parentId: 'tools'},
+                {id: 'startRegionRecording', title: 'Start Region Recording', parentId: 'tools'},
                 {id: 'saveAsMhtmlNow', title: 'Save as MHTML Now', parentId: 'tools'},
                 {id: 'logNote', title: 'Take Note', parentId: 'tools'},
                 {id: 'saveComments', title: 'Save Comments', parentId: 'tools'}
@@ -44,7 +45,7 @@ function ContextMenus() {
             case 'showSidePanel':
                 if (tab?.id === undefined) return;
                 // Invoke open in the context-menu click to retain the user gesture.
-                Promise.all([showSidePanel(tab.id), chrome.sidePanel.open({tabId: tab.id})]).then(() => {
+                Promise.all([showSidePanel(), chrome.sidePanel.open({tabId: tab.id})]).then(() => {
                     void chrome.runtime.sendMessage({type: 'observatronFocusSidePanel', tabId: tab.id}).catch(() => {});
                 }).catch(error => console.warn('Could not open the Observatron side panel:', error.message));
                 return;
@@ -54,17 +55,25 @@ function ContextMenus() {
             case 'stopObserving':
                 void changeObservation('stop').catch(error => console.warn(error.message));
                 return;
-            case 'takeScreenshotNow':
-                downloadScreenshot();
+            case 'startRegionRecording':
+                if (tab?.id === undefined) return;
+                chrome.sidePanel.open({tabId: tab.id}).then(() => chrome.storage.session.set({
+                    [regionRecordingRequestKey(tab.id)]: {url: tab.url, id: crypto.randomUUID()}
+                })).catch(error => console.warn('Could not open the region recorder:', error.message));
                 return;
+            case 'takeScreenshotNow':
             case 'saveAsMhtmlNow':
-                saveAsMhtml();
+                if (tab?.id !== undefined) {
+                    const method = info.menuItemId === 'takeScreenshotNow' ? 'takeScreenshot' : 'savePage';
+                    void optionsReady.then(() => handlePanelPageAction({method, tabId: tab.id, pageUrl: tab.url}))
+                        .catch(error => console.warn(error.message));
+                }
                 return;
             case 'logNote':
                 logANote();
                 return;
             case 'saveComments':
-                saveComments();
+                void optionsReady.then(() => saveComments(tab)).catch(error => console.warn(error.message));
                 return;
             case 'showOptionsNow':
                 chrome.tabs.create({url: 'options/options_page.html'});

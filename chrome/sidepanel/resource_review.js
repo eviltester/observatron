@@ -33,7 +33,7 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
         add.type = 'button';
         add.textContent = 'Add to Note Draft';
         add.setAttribute('aria-label', `Add to Note Draft (${asset.url})`);
-        add.addEventListener('click', () => appendToNoteDraft(
+        add.addEventListener('click', () => appendToMonitorNoteDraft(
             `! Broken ${assetName}\nPage: ${asset.source}\nURL: ${asset.url}\n${label}: ${asset.text}\n${statuses}`
         ));
         item.append(address, detail, add);

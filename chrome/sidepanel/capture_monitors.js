@@ -74,6 +74,7 @@
     function setupMonitor(kind, listId, clearId, singular, plural, render) {
         const view = {kind, singular, plural, render, rows: new Map(),
             heading: document.querySelector(`#${kind}-monitor > h2`),
+            ignoreInput: document.getElementById(`${kind}-ignored-urls`),
             list: document.getElementById(listId),
             toggle: document.getElementById(`toggle-${kind}-monitor`),
             clear: document.getElementById(clearId),
@@ -87,7 +88,9 @@
         const query = ++tabQuery;
         const id = inspectedTab ?? (await chrome.tabs.query({active: true, currentWindow: true}))[0]?.id;
         if (query !== tabQuery || (!loading && id === tabId)) return;
-        if (tabId !== undefined) drafts.set(tabId, trafficSettings());
+        if (tabId !== undefined) drafts.set(tabId, {
+            traffic: monitorSettings(traffic), 'network-errors': monitorSettings(networkErrors)
+        });
         tabId = id;
         loading = id !== undefined;
         report = newCaptureReport();
@@ -112,19 +115,27 @@
         if (query === tabQuery) void syncAutomatic();
     }
 
-    function trafficSettings() {
-        return {text: rulesInput.value, includeSaved: includeSaved.checked};
+    function monitorSettings(view) {
+        if (!view.ignoreInput) return {};
+        const ignoredUrls = view.ignoreInput.value;
+        return view === traffic ? {text: rulesInput.value, includeSaved: includeSaved.checked, ignoredUrls} : {ignoredUrls};
     }
 
     function applyReport(next, initialize) {
         next = {...newCaptureReport(), ...next};
-        if (initialize || (next.traffic.running && !next.traffic.automatic && !report.traffic.running)) {
-            const settings = next.traffic.running && !next.traffic.automatic ? next.traffic : drafts.get(tabId) || next.traffic;
-            rulesInput.value = settings.text;
-            includeSaved.checked = settings.includeSaved;
-        }
         for (const view of views) {
-            if (next[view.kind].running !== report[view.kind].running) view.error = '';
+            const {kind} = view;
+            const state = next[kind];
+            const runningManually = state.running && !state.automatic;
+            if (view.ignoreInput && (initialize || (runningManually && !report[kind].running))) {
+                const settings = runningManually ? state : drafts.get(tabId)?.[kind] || state;
+                view.ignoreInput.value = settings.ignoredUrls ?? '';
+                if (view === traffic) {
+                    rulesInput.value = settings.text;
+                    includeSaved.checked = settings.includeSaved;
+                }
+            }
+            if (state.running !== report[kind].running) view.error = '';
         }
         if (report.traffic.total && !next.traffic.total) saveStatus.hidden = true;
         report = next;
@@ -143,7 +154,7 @@
         updateViews();
         try {
             const next = await changeCapture({method: 'observatronCapture', tabId: target, kind, action,
-                ...(kind === 'traffic' && action === 'start' ? trafficSettings() : {})});
+                ...(action === 'start' ? monitorSettings(view) : {})});
             if (next && view.operation === operation && target === tabId && reportUpdate === update) applyReport(next, false);
         } catch (error) {
             if (view.operation === operation) view.error = error.message;
@@ -185,6 +196,7 @@
             view.toggle.textContent = automatic ? 'Monitoring On - configure via options'
                 : state.running ? 'Stop Monitoring' : 'Start Monitoring';
             view.toggle.disabled = automatic || !optionsLoaded || loading || tabId === undefined || Boolean(view.operation);
+            if (view.ignoreInput) view.ignoreInput.readOnly = view.toggle.disabled || state.running;
             view.clear.disabled = state.total === 0 || Boolean(view.operation);
             const status = loading ? 'Loading this tab…' : view.error || state.error ||
                 (state.running ? '' : view.operation?.action === 'start' ? 'Starting monitoring…' :
@@ -248,7 +260,7 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Add to Note Draft';
-        button.addEventListener('click', () => appendToNoteDraft(text));
+        button.addEventListener('click', () => appendToMonitorNoteDraft(text));
         return button;
     }
 

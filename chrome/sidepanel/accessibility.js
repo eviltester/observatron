@@ -39,7 +39,7 @@ async function checkAccessibility(responsive = false) {
         await releaseAccessibilityResults(previousScan);
         accessibilityStatus.textContent = responsive
             ? `Checking accessibility at ${responsiveAccessibilityWidths.join(', ')} px…` : 'Checking accessibility…';
-        const tab = await getPanelTab();
+        const tab = await requireObservedPanelTarget();
 
         if (tab?.id === undefined || !/^https?:\/\//.test(tab.url || '')) {
             accessibilityStatus.textContent = 'Open the Observatron side panel or DevTools panel on an HTTP or HTTPS page to check it.';
@@ -175,18 +175,19 @@ function renderAccessibilityFinding(url, result, scan, manualReview, width) {
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.textContent = 'Add to Note Draft';
-    addButton.addEventListener('click', () => addAccessibilityFindingToNote(url, result, manualReview, width));
+    const addToNote = elements => addAccessibilityFindingToNote(url, result, elements, scan, manualReview, width);
+    addButton.addEventListener('click', () => addToNote(elements));
 
     const elementList = document.createElement('ul');
     for (const element of elements) {
-        elementList.append(renderAffectedElement(element, url, scan));
+        elementList.append(renderAffectedElement(element, url, scan, () => addToNote([element])));
     }
 
     finding.append(summary, ruleDetails, addButton, elementList);
     return finding;
 }
 
-function renderAffectedElement({selector, html, index, guidance}, url, scan) {
+function renderAffectedElement({selector, html, index, guidance}, url, scan, addToNote) {
     const item = document.createElement('li');
     const locator = document.createElement('code');
     locator.textContent = selector;
@@ -196,6 +197,13 @@ function renderAffectedElement({selector, html, index, guidance}, url, scan) {
     item.append(actions);
 
     if (scan) addAccessibilityElementActions(actions, url, scan, index, selector);
+
+    const addButton = document.createElement('button');
+    addButton.type = 'button';
+    addButton.textContent = 'Add Element to Note Draft';
+    addButton.setAttribute('aria-label', `Add Element to Note Draft: ${selector}`);
+    addButton.addEventListener('click', addToNote);
+    actions.append(addButton);
 
     const snippet = document.createElement('details');
     const summary = document.createElement('summary');
@@ -278,15 +286,19 @@ async function highlightAccessibilityElement(scan, index, status) {
     }
 }
 
-function addAccessibilityFindingToNote(url, {id, help, impact, elements}, manualReview, width) {
+function addAccessibilityFindingToNote(url, {id, help, impact}, elements, scan, manualReview, width) {
+    const locators = elements.map(element => formatNoteLocator(accessibilityNoteLocator(url, element)));
     const finding = [
         `${manualReview ? 'Accessibility — needs manual review' : 'Accessibility'}: ${help}`,
         `Rule: ${id}${impact ? ` (${impact})` : ''}`,
         width && `Viewport width: ${width} px`,
         `Page: ${url}`,
         'Affected elements:',
-        ...elements.map(({selector}) => `- ${selector}`)
+        ...locators
     ].filter(Boolean).join('\n');
 
-    appendToNoteDraft(finding);
+    const locatorFindings = scan ? Object.fromEntries(elements.map(({index}, position) => [
+        locators[position], {scanId: scan.id, documentId: scan.target.documentIds[0], index}
+    ])) : undefined;
+    appendToMonitorNoteDraft(finding, locatorFindings);
 }

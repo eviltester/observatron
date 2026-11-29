@@ -29,11 +29,37 @@ function validateRect(rect, imgWidth, imgHeight) {
   return validated;
 }
 
+function regionPixelBounds(rect, viewport, imageWidth, imageHeight) {
+  if (![rect.left, rect.top, rect.width, rect.height, viewport.width, viewport.height].every(Number.isFinite) ||
+      viewport.width <= 0 || viewport.height <= 0 || rect.width <= 0 || rect.height <= 0) return null;
+  const x = value => Math.round(Math.max(0, Math.min(value, viewport.width)) * imageWidth / viewport.width);
+  const y = value => Math.round(Math.max(0, Math.min(value, viewport.height)) * imageHeight / viewport.height);
+  const left = x(rect.left);
+  const top = y(rect.top);
+  const width = x(rect.left + rect.width) - left;
+  const height = y(rect.top + rect.height) - top;
+  return width > 0 && height > 0 ? {left, top, width, height} : null;
+}
+
+function regionVideoBounds(rect, viewport, frameWidth, frameHeight) {
+  if (!frameWidth || !frameHeight) return null;
+  // Chrome fits the viewport inside the video frame and centers any padding.
+  const scale = Math.min(frameWidth / viewport.width, frameHeight / viewport.height);
+  const width = Math.round(viewport.width * scale);
+  const height = Math.round(viewport.height * scale);
+  const pixels = regionPixelBounds(rect, viewport, width, height);
+  if (!pixels) return null;
+  return {...pixels, left: pixels.left + Math.floor((frameWidth - width) / 2),
+    top: pixels.top + Math.floor((frameHeight - height) / 2)};
+}
+
 // Export for module usage (ESM)
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     sanitizeRect: sanitizeRect,
-    validateRect: validateRect
+    validateRect: validateRect,
+    regionPixelBounds: regionPixelBounds,
+    regionVideoBounds: regionVideoBounds
   };
 }
 
@@ -41,4 +67,6 @@ if (typeof module !== 'undefined' && module.exports) {
 if (typeof window === 'undefined' && typeof exports !== 'undefined') {
   exports.sanitizeRect = sanitizeRect;
   exports.validateRect = validateRect;
+  exports.regionPixelBounds = regionPixelBounds;
+  exports.regionVideoBounds = regionVideoBounds;
 }

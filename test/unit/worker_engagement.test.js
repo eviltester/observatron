@@ -27,6 +27,9 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
   chrome.tabs.onCreated = { addListener: vi.fn() }
   chrome.tabs.onActivated = { addListener: vi.fn() }
   chrome.tabs.onRemoved = { addListener: vi.fn() }
+  chrome.webNavigation.onBeforeNavigate = {addListener: vi.fn()}
+  chrome.webNavigation.onCommitted = {addListener: vi.fn()}
+  chrome.webNavigation.onErrorOccurred = {addListener: vi.fn()}
 
   const context = createContext({
     chrome,
@@ -93,24 +96,63 @@ describe('worker engagement', () => {
     await vi.waitFor(() => expect(chrome.storage.session.remove).toHaveBeenCalledWith('observatron-html-comments:1:notes'))
   })
 
-  it('persists the clicked tab hostname and clears it on disengagement after a restart', async () => {
+  it('opens the side panel from the toolbar while preserving the observation state', async () => {
+    for (const engaged of [false, true]) {
+      const storage = {
+        observatron: {engaged, onPageLoad: false},
+        observatronEngagedDomain: engaged ? 'example.com' : null
+      }
+      const {chrome, context} = startWorker(storage)
+      await runInContext('optionsReady', context)
+      chrome.storage.local.set.mockClear()
+      const clickToolbar = chrome.action.onClicked.addListener.mock.calls[0][0]
+
+      clickToolbar({id: 3, url: 'https://staging.example.test/'})
+      expect(chrome.sidePanel.open).toHaveBeenCalledWith({tabId: 3})
+      await runInContext('engagementChange', context)
+      expect(chrome.storage.local.set).not.toHaveBeenCalled()
+      expect(storage.observatron.engaged).toBe(engaged)
+      expect(storage.observatronEngagedDomain).toBe(engaged ? 'example.com' : null)
+    }
+  })
+
+  it('persists the observed tab hostname and clears it on disengagement after a restart', async () => {
     const storage = { observatron: { engaged: false, onPageLoad: false } }
     const first = startWorker(storage)
-    const toggle = first.chrome.action.onClicked.addListener.mock.calls[0][0]
     const tab = { id: 3, url: 'https://staging.example.test/' }
-    toggle(tab)
+    const clickMenu = first.chrome.contextMenus.onClicked.addListener.mock.calls[0][0]
+    clickMenu({menuItemId: 'startObserving'}, tab)
     await runInContext('engagementChange', first.context)
 
     expect(storage).toMatchObject({
-      observatron: { engaged: true }, observatronEngagedDomain: 'staging.example.test'
+      observatron: { engaged: true, observedDomains: 'staging.example.test' }, observatronEngagedDomain: 'staging.example.test'
     })
 
     const restarted = startWorker(storage)
-    const toggleAfterRestart = restarted.chrome.action.onClicked.addListener.mock.calls[0][0]
-    toggleAfterRestart(tab)
+    const clickMenuAfterRestart = restarted.chrome.contextMenus.onClicked.addListener.mock.calls[0][0]
+    clickMenuAfterRestart({menuItemId: 'stopObserving'}, tab)
     await runInContext('engagementChange', restarted.context)
 
-    expect(storage).toMatchObject({ observatron: { engaged: false }, observatronEngagedDomain: null })
+    expect(storage).toMatchObject({
+      observatron: { engaged: false, observedDomains: 'staging.example.test' }, observatronEngagedDomain: null
+    })
+  })
+
+  it('adds the full tab hostname without changing observation state and matches only hostname text', async () => {
+    const storage = {observatron: {engaged: false, observedDomains: 'example.test'}}
+    const {chrome, context} = startWorker(storage)
+    const url = 'https://testpages.other.test:8443/path'
+    chrome.tabs.get.mockResolvedValue({id: 7, url})
+    await runInContext('optionsReady', context)
+    const onMessage = chrome.runtime.onMessage.addListener.mock.calls[0][0]
+    const response = await new Promise(resolve => onMessage({method: 'addObservedDomain', tabId: 7, pageUrl: url},
+      {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}, resolve))
+    expect(response).toEqual({success: true})
+    expect(storage.observatron).toMatchObject({engaged: false, observedDomains: 'example.test\ntestpages.other.test'})
+    const allowed = runInContext('url => isPageInObservedScope(url, options)', context)
+    expect(allowed('https://docs.example.test/')).toBe(true)
+    expect(allowed('https://testpages.other.test/')).toBe(true)
+    expect(allowed('https://other.test/example.test?to=testpages.other.test')).toBe(false)
   })
 
   it('resets a legacy engaged flag when there is no saved hostname', async () => {
@@ -133,7 +175,7 @@ describe('worker engagement', () => {
       'Show Side Panel', 'separator', 'Tools', 'Start Observing', 'Stop Observing', 'Options'
     ])
     expect(items.filter(item => item.parentId === 'tools').map(item => item.title)).toEqual([
-      'Take Screenshot Now', 'Save as MHTML Now', 'Take Note', 'Save Comments'
+      'Take Screenshot Now', 'Start Region Recording', 'Save as MHTML Now', 'Take Note', 'Save Comments'
     ])
     expect(chrome.contextMenus.onClicked.addListener).toHaveBeenCalledTimes(1)
 
@@ -159,7 +201,7 @@ describe('worker engagement', () => {
     expect(storage.observatronEngagedDomain).toBeNull()
     chrome.tabs.onUpdated.addListener.mock.calls[0][0](tab.id, {status: 'complete'}, tab)
     await runInContext('optionsReady', context)
-    expect(chrome.sidePanel.setOptions.mock.calls.every(([options]) => options.enabled)).toBe(true)
+    expect(chrome.sidePanel.setOptions).toHaveBeenCalledWith({path: 'sidepanel/sidepanel.html', enabled: true})
 
     expect(await request('start', {...tab, url: 'https://previous.example/'}))
       .toEqual({error: 'The target page changed. Try again on the current page.'})

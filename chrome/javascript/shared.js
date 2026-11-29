@@ -1,6 +1,16 @@
 const htmlCommentsReportKey = tabId => `observatron-html-comments:${tabId}`;
 const brokenAssetReportKey = (tabId, assetType) => `observatron-broken-${assetType.toLowerCase()}s:${tabId}`;
 const reviewNotesActivityKey = reportKey => `${reportKey}:notes`;
+const hudVisibilityKey = tabId => `observatron-hud:${tabId}`;
+const hudPositionKey = tabId => `${hudVisibilityKey(tabId)}:position`;
+const hudCountsKey = tabId => `${hudVisibilityKey(tabId)}:counts`;
+const hudDestinationKey = tabId => `${hudVisibilityKey(tabId)}:destination`;
+const regionRecordingRequestKey = tabId => `observatron-region-recording:${tabId}`;
+const hudMonitorDestinations = {
+    axe: 'accessibility-review', comments: 'html-comments-review', links: 'broken-links-review',
+    images: 'broken-images-review', traffic: 'traffic-monitor', networkErrors: 'network-errors-monitor',
+    console: 'console-monitor'
+};
 
 async function saveCommentsAsMarkdown(comments, pageUrl) {
     if (comments.length === 0) {

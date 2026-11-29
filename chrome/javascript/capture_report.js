@@ -11,8 +11,8 @@ const automaticCaptureOptions = {
 
 function newCaptureReport() {
     return {
-        traffic: {running: false, total: 0, items: [], error: '', text: '', includeSaved: true},
-        'network-errors': {running: false, total: 0, items: [], error: '', output: 'report'},
+        traffic: {running: false, total: 0, items: [], error: '', text: '', includeSaved: true, ignoredUrls: ''},
+        'network-errors': {running: false, total: 0, items: [], error: '', output: 'report', ignoredUrls: ''},
         console: {running: false, total: 0, items: [], error: ''}
     };
 }

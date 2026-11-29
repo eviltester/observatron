@@ -57,6 +57,13 @@ function queueCaptureAction(tabId, action) {
 function syncAutomaticCapture(tabId) {
     return queueCaptureAction(tabId, async session => {
         const {observatron = {}} = await chrome.storage.local.get('observatron');
+        if (!session.pageUrl) {
+            const tab = await chrome.tabs.get(tabId);
+            session.pageUrl = tab.pendingUrl || tab.url;
+        }
+        setCaptureScope(session, observatron);
+        if (session.traffic) updateSavedIgnoredUrls(session.traffic, observatron.trafficIgnoredUrls);
+        if (session.networkErrors) updateSavedIgnoredUrls(session.networkErrors, observatron.networkErrorsIgnoredUrls);
         for (const [kind, option] of Object.entries(automaticCaptureOptions)) {
             const report = session.report[kind];
             if (!observatron[option]) {
@@ -66,6 +73,7 @@ function syncAutomaticCapture(tabId) {
                 delete session.automatic[kind];
                 continue;
             }
+            if (!report.running && !capturePageAllowed(session)) continue;
 
             const rules = kind === 'traffic' ? await getSavedTrafficRules() : undefined;
             const configuration = rules ? JSON.stringify(rules) : true;
@@ -74,10 +82,13 @@ function syncAutomaticCapture(tabId) {
             report.automatic = true;
             session.automatic[kind] = configuration;
 
-            if (report.running && kind !== 'traffic') continue;
+            if (report.running && kind !== 'traffic') {
+                if (session.networkErrors && kind === 'network-errors') session.networkErrors.ignoredUrls = [];
+                continue;
+            }
             if (report.running) await stopCapture(session, kind);
             try {
-                await startCapture(session, {kind, text: '', includeSaved: true, savedRules: rules});
+                await startCapture(session, {kind, text: '', includeSaved: true, savedRules: rules}, observatron);
             } catch (error) {
                 report.error = rules?.length === 0 ? 'Add saved traffic rules in Options to start automatic monitoring.' : error.message;
             }
@@ -91,13 +102,26 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const toggled = setting && Object.values(automaticCaptureOptions).some(option =>
         Boolean(setting.oldValue?.[option]) !== Boolean(setting.newValue?.[option]));
     const outputChanged = setting && setting.oldValue?.networkErrorsOutput !== setting.newValue?.networkErrorsOutput;
-    if (!toggled && !outputChanged && !changes[savedTrafficRulesKey]) return;
+    const ignoresChanged = setting && Object.values(networkIgnoreOptions).some(key =>
+        setting.oldValue?.[key] !== setting.newValue?.[key]);
+    const scopeChanged = setting && ['limitObservedDomains', 'observedDomains'].some(key =>
+        setting.oldValue?.[key] !== setting.newValue?.[key]);
+    if (!toggled && !outputChanged && !ignoresChanged && !scopeChanged && !changes[savedTrafficRulesKey]) return;
     for (const session of captureSessions.values()) {
-        if (Object.keys(session.automatic).length) void syncAutomaticCapture(session.tabId).catch(() => {});
+        if (scopeChanged) setCaptureScope(session, setting.newValue);
+        if (scopeChanged || Object.keys(session.automatic).length || (ignoresChanged && isCaptureDomainActive(session, 'Network'))) {
+            void syncAutomaticCapture(session.tabId).catch(() => {});
+        }
     }
 });
 
-async function startCapture(session, {kind, text, includeSaved, savedRules}) {
+async function startCapture(session, {kind, text, includeSaved, savedRules, ignoredUrls = ''}, savedOptions) {
+    const observatron = savedOptions ?? (await chrome.storage.local.get('observatron')).observatron ?? {};
+    const tab = await chrome.tabs.get(session.tabId);
+    session.pageUrl = tab.pendingUrl || session.pageUrl || tab.url;
+    setCaptureScope(session, observatron);
+    if (!capturePageAllowed(session)) throw new Error('This domain is not monitored by Observatron.');
+
     let rules;
     if (kind === 'traffic') {
         const saved = savedRules ?? (includeSaved ? await getSavedTrafficRules() : []);
@@ -106,13 +130,24 @@ async function startCapture(session, {kind, text, includeSaved, savedRules}) {
         if (!rules.length) throw new Error('Enter a session rule or add saved rules in Options.');
     }
 
+    let networkRun;
+    const ignoreOption = networkIgnoreOptions[kind];
+    if (ignoreOption) {
+        networkRun = {requests: new Map(), ignoredUrls: compileIgnoredUrls(ignoredUrls)};
+        updateSavedIgnoredUrls(networkRun, observatron?.[ignoreOption]);
+    }
+
     const isNewConnection = !session.targets;
     const targets = await connectCaptureDebugger(session);
     const root = targets.get('');
+    if (!session.rootFrameId) {
+        const frame = await sendCaptureCommand(root, 'Page.getFrameTree');
+        session.rootFrameId = frame?.frameTree?.frame?.id;
+    }
     const domain = captureDomains[kind];
     const enableDomain = !isCaptureDomainActive(session, domain);
-    if (kind === 'traffic') session.traffic = {rules, requests: new Map(), revision: 0};
-    else if (kind === 'network-errors') session.networkErrors = new Map();
+    if (kind === 'traffic') session.traffic = {...networkRun, rules, revision: 0};
+    else if (kind === 'network-errors') session.networkErrors = networkRun;
     else session.consoleSince = Date.now();
 
     try {
@@ -121,7 +156,10 @@ async function startCapture(session, {kind, text, includeSaved, savedRules}) {
         const report = session.report[kind];
         report.running = true;
         report.error = '';
-        if (kind === 'traffic' && !report.automatic) Object.assign(report, {text, includeSaved});
+        if (!report.automatic) {
+            if (networkRun) report.ignoredUrls = ignoredUrls;
+            if (kind === 'traffic') Object.assign(report, {text, includeSaved});
+        }
         if (enableDomain) for (const target of targets.values()) {
             if (target.sessionId) await sendCaptureCommand(target, `${domain}.enable`);
         }
@@ -145,7 +183,35 @@ async function connectCaptureDebugger(session) {
 
 async function disconnectCaptureDebugger(session) {
     session.targets = undefined;
+    session.rootFrameId = undefined;
     await chrome.debugger.detach({tabId: session.tabId}).catch(() => {});
+}
+
+function capturePageAllowed(session) {
+    return session.pageAllowed === true;
+}
+
+function clearOutOfScopeCapture(session) {
+    if (session.traffic) {
+        session.traffic.requests.clear();
+        session.traffic.revision++;
+    }
+    session.networkErrors?.requests.clear();
+}
+
+function setCaptureScope(session, settings) {
+    session.scopeSettings = settings || {};
+    session.pageAllowed = isPageInObservedScope(session.pageUrl, session.scopeSettings);
+    if (!capturePageAllowed(session)) clearOutOfScopeCapture(session);
+}
+
+function updateCapturePage(tabId, url) {
+    const session = captureSessions.get(tabId);
+    if (!session || !url || session.pageUrl === url) return;
+    const wasAllowed = capturePageAllowed(session);
+    session.pageUrl = url;
+    setCaptureScope(session, session.scopeSettings);
+    if (capturePageAllowed(session) && !wasAllowed) void syncAutomaticCapture(tabId).catch(() => {});
 }
 
 async function stopCapture(session, kind) {
@@ -167,6 +233,16 @@ async function stopCapture(session, kind) {
 
 function isCaptureDomainActive(session, domain) {
     return domain === 'Network' ? Boolean(session.traffic || session.networkErrors) : session.consoleSince !== undefined;
+}
+
+function updateSavedIgnoredUrls(run, text = '') {
+    if (run.savedIgnoreText === text) return;
+    run.savedIgnoredUrls = compileIgnoredUrls(text);
+    run.savedIgnoreText = text;
+}
+
+function shouldIgnoreUrl(run, url) {
+    return run.savedIgnoredUrls.some(match => match(url)) || run.ignoredUrls.some(match => match(url));
 }
 
 function sendCaptureCommand(target, method, params) {
@@ -210,6 +286,7 @@ chrome.debugger.onDetach.addListener(({tabId}, reason) => {
     const session = captureSessions.get(tabId);
     if (!session?.targets) return;
     session.targets = undefined;
+    session.rootFrameId = undefined;
     session.traffic = undefined;
     session.networkErrors = undefined;
     session.consoleSince = undefined;
@@ -225,6 +302,10 @@ chrome.debugger.onDetach.addListener(({tabId}, reason) => {
 chrome.debugger.onEvent.addListener((source, method, params) => {
     const session = captureSessions.get(source.tabId);
     if (!session?.targets) return;
+    if (method === 'Network.requestWillBeSent' && !source.sessionId && params.type === 'Document' &&
+        session.rootFrameId && params.frameId === session.rootFrameId) {
+        updateCapturePage(source.tabId, params.request.url);
+    }
     if (method === 'Target.attachedToTarget') {
         const target = {tabId: source.tabId, sessionId: params.sessionId};
         session.targets.set(target.sessionId, target);
@@ -233,11 +314,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         void sendCaptureCommand(target, 'Target.setAutoAttach', childTargets);
     } else if (method === 'Target.detachedFromTarget') {
         session.targets.delete(params.sessionId);
-        for (const requests of [session.traffic?.requests, session.networkErrors]) {
+        for (const requests of [session.traffic?.requests, session.networkErrors?.requests]) {
             for (const key of requests?.keys() || []) {
                 if (key.startsWith(`${params.sessionId}:`)) requests.delete(key);
             }
         }
+    } else if (!capturePageAllowed(session)) {
+        return;
     } else if (method.startsWith('Network.')) {
         const key = `${source.sessionId || ''}:${params.requestId}`;
         if (session.traffic) handleNetworkCapture(session, source, method, params, key);
@@ -258,7 +341,7 @@ function handleNetworkCapture(session, source, method, params, key) {
         }
         run.requests.delete(key);
         const entry = params.request;
-        if (!/^https?:\/\//i.test(entry.url)) return;
+        if (!/^https?:\/\//i.test(entry.url) || shouldIgnoreUrl(run, entry.url)) return;
         run.requests.set(key, {url: entry.url, method: entry.method,
             contentType: captureContentType(entry.headers),
             postData: entry.postData === undefined && entry.hasPostData
@@ -278,10 +361,11 @@ function handleNetworkCapture(session, source, method, params, key) {
 }
 
 function handleNetworkError(session, method, params, key) {
-    const requests = session.networkErrors;
+    const run = session.networkErrors;
+    const {requests} = run;
     if (method === 'Network.requestWillBeSent') {
         requests.delete(key);
-        if (/^https?:\/\//i.test(params.request.url)) {
+        if (/^https?:\/\//i.test(params.request.url) && !shouldIgnoreUrl(run, params.request.url)) {
             requests.set(key, {method: params.request.method, requestUrl: params.request.url,
                 pageUrl: params.documentURL, resourceType: params.type});
         }
@@ -299,7 +383,7 @@ function handleNetworkError(session, method, params, key) {
             .filter(Boolean).join(' · ');
     }
     if (problem || method === 'Network.loadingFinished' || method === 'Network.loadingFailed') requests.delete(key);
-    if (!problem) return;
+    if (!problem || shouldIgnoreUrl(run, request.requestUrl)) return;
 
     const item = {...request, resourceType: params.type || request.resourceType, problem, time: new Date().toISOString()};
     const report = session.report['network-errors'];
@@ -319,7 +403,9 @@ function captureContentType(headers) {
 
 async function scanCapturedRequest(session, run, source, requestId, request, readResponse) {
     const revision = run.revision;
-    const current = () => !session.closed && session.traffic === run && run.revision === revision;
+    const current = () => !session.closed && session.traffic === run && run.revision === revision && capturePageAllowed(session) &&
+        !shouldIgnoreUrl(run, request.url);
+    if (!current()) return;
     const url = new URL(request.url);
     const traffic = {method: request.method, resource: `${url.origin}${url.pathname}`, requestUrl: request.url,
         time: new Date().toISOString(), statusCode: request.response?.status};

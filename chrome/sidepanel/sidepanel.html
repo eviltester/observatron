@@ -10,6 +10,16 @@
         button { margin: 5px; }
         #observation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
         #observation-controls button { margin: 0; }
+        #domain-scope-notice { padding: 8px; border: 1px solid #c18d26; margin: 8px 0; }
+        [data-page-action][inert] { opacity: 0.55; }
+        #monitor-note-dialog { width: min(420px, calc(100% - 40px)); box-sizing: border-box; }
+        #monitor-note-dialog textarea { box-sizing: border-box; }
+        #monitor-note-links { padding-inline-start: 22px; }
+        #monitor-note-links li + li { margin-top: 4px; }
+        #note-region-attachments { padding-inline-start: 0; list-style: none; }
+        #note-region-attachments li { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+        #note-region-attachments img { width: auto; height: auto; max-width: 110px; max-height: 68px; border: 1px solid #bbb; }
+        .note-recordings { padding-inline-start: 22px; overflow-wrap: anywhere; }
         #observation-icon { width: 18px; height: 18px; object-fit: contain; }
         #observation-status { font-size: .85rem; overflow-wrap: anywhere; }
         #sidepanel-tabs {
@@ -57,6 +67,8 @@
         #element-note-actions { margin: 8px 0; }
         #element-note-caption, #element-screenshot-caption { font-weight: bold; }
         .panel-action-wrapper { display: inline-block; vertical-align: top; max-width: 100%; }
+        .tool-group { min-inline-size: 0; margin: 0 0 8px; padding: 5px 8px 8px; border: 1px solid #b8bec5; border-radius: 6px; }
+        .tool-group legend { padding: 0 4px; font-size: 0.875rem; font-weight: 600; }
         #element-selector-screenshot { margin: 4px 0; }
         #element-screenshot-selector { box-sizing: border-box; max-width: 100%; }
         .panel-action-warning:not([hidden]) {
@@ -116,7 +128,7 @@
             animation: review-spin .8s linear infinite;
         }
         @keyframes review-spin { to { transform: rotate(360deg); } }
-        @media (prefers-reduced-motion: reduce) { .review-spinner { animation: none; } }
+        @media (prefers-reduced-motion: reduce) { .review-spinner:not([hidden]) { animation: none; } }
         #accessibility-findings details { margin: 8px 0; }
         #accessibility-findings li + li, [data-resource-review] li + li { margin-top: 8px; }
         .accessibility-guidance { white-space: pre-wrap; }
@@ -156,10 +168,14 @@
             </div>
             <div id="target-page-actions">
                 <button id="copy-target-page-url" type="button" aria-label="Copy full page URL" title="Copy full page URL" disabled><span class="copy-icon" aria-hidden="true"></span></button>
-                <button id="create-target-page-note" type="button" disabled>Create Note</button>
+                <button id="create-target-page-note" data-page-action type="button" disabled>Create Note</button>
             </div>
             <span id="target-page-copy-feedback" role="status"></span>
         </div>
+    </div>
+    <div id="domain-scope-notice" hidden>
+        <p id="domain-scope-message" role="status"></p>
+        <button id="add-observed-domain" type="button">Add Domain</button>
     </div>
     <template id="panel-action-warning-template">
         <div class="panel-action-warning" hidden>
@@ -169,6 +185,9 @@
     </template>
 
     <div id="observatron-panel" role="tabpanel" aria-labelledby="observatron-tab" tabindex="0">
+    <div class="panel-action-wrapper" data-focused-panel="tools-panel">
+        <button id="toggle-page-hud" type="button" disabled>Show HUD</button>
+    </div>
     <div data-focused-panel="notes-panel" style="margin-bottom:10px">
         <div id="sessionDisplay">
             <strong>Session:</strong> <span id="sessionPath">observatron/YYYY/MM/DD/</span>
@@ -183,14 +202,19 @@
         </div>
     </div>
 
-    <div>
-        <div class="panel-action-wrapper" data-focused-panel="tools-panel">
+    <fieldset class="tool-group" data-focused-panel="tools-panel" data-page-action>
+        <legend>Screenshots</legend>
+        <div class="panel-action-wrapper">
             <button id="takeScreenshot">Take Screenshot</button>
         </div>
-        <div class="panel-action-wrapper" data-focused-panel="tools-panel">
-            <button id="savePage">Save Page</button>
+        <div class="panel-action-wrapper">
+            <div data-action-group>
+                <button id="capture-region" type="button">Capture Region</button>
+                <label><input id="region-with-note" type="checkbox"> Save with note</label>
+            </div>
+            <p id="region-capture-status" role="status" hidden></p>
         </div>
-        <div id="element-screenshot-actions" class="panel-action-wrapper" data-focused-panel="tools-panel">
+        <div id="element-screenshot-actions" class="panel-action-wrapper">
             <div data-action-group role="group" aria-labelledby="element-screenshot-caption">
                 <span id="element-screenshot-caption">Take Element Screenshot:</span>
                 <button id="takeActiveElementScreenshot" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active</button>
@@ -205,8 +229,24 @@
                 </form>
             </details>
         </div>
-    </div>
-    <div id="element-note-actions" data-focused-panel="notes-panel">
+    </fieldset>
+    <fieldset class="tool-group" data-focused-panel="tools-panel">
+        <legend>Video recording</legend>
+        <div data-action-group>
+            <button id="start-region-recording" type="button" data-page-action>Start Region Recording</button>
+            <button id="stop-region-recording" type="button" hidden>Stop and Save</button>
+            <label data-page-action><input id="recording-with-note" type="checkbox"> Save with note</label>
+            <span id="region-recording-spinner" class="review-spinner" aria-hidden="true" hidden></span>
+            <span id="region-recording-status" role="status" hidden></span>
+        </div>
+    </fieldset>
+    <fieldset class="tool-group" data-focused-panel="tools-panel" data-page-action>
+        <legend>Page export</legend>
+        <div class="panel-action-wrapper">
+            <button id="savePage" title="Downloads an offline copy of the current page as a single .mhtml file. Open it in Chrome to review.">Save Page</button>
+        </div>
+    </fieldset>
+    <div id="element-note-actions" data-focused-panel="notes-panel" data-page-action>
         <div data-action-group role="group" aria-labelledby="element-note-caption">
             <span id="element-note-caption">Add Element Note:</span>
             <button id="addActiveElement" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active in page</button>
@@ -225,7 +265,7 @@
         <span data-monitor-summary="console-monitor">Console<span class="monitor-badge" hidden></span></span>
     </summary>
     <div id="monitor-workspace" data-focused-panel="monitors-panel">
-    <div id="monitor-tabs" role="tablist" aria-label="Reviews and monitors">
+    <div id="monitor-tabs" role="tablist" aria-label="Reviews and monitors" data-page-action>
         <button id="axe-monitor-tab" type="button" role="tab" aria-selected="true" aria-controls="accessibility-review">Axe<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="html-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="html-comments-review" tabindex="-1">HTML Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="links-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="broken-links-review" tabindex="-1">Links<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
@@ -235,7 +275,7 @@
         <button id="console-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="console-monitor" tabindex="-1">Console<span class="monitor-badge" hidden></span></button>
     </div>
 
-    <section id="accessibility-review" role="tabpanel" aria-labelledby="axe-monitor-tab" tabindex="0">
+    <section id="accessibility-review" role="tabpanel" aria-labelledby="axe-monitor-tab" tabindex="0" data-page-action>
         <h2>Axe Accessibility Review<span id="accessibility-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
         <button id="checkAccessibility" type="button">Check Accessibility</button>
         <button id="checkResponsiveAccessibility" type="button">Check Responsive Accessibility</button>
@@ -244,7 +284,7 @@
         <div id="accessibility-findings"></div>
     </section>
 
-    <section id="html-comments-review" role="tabpanel" aria-labelledby="html-monitor-tab" tabindex="0" hidden>
+    <section id="html-comments-review" role="tabpanel" aria-labelledby="html-monitor-tab" tabindex="0" data-page-action hidden>
         <h2>HTML Comments Review<span id="html-comments-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
         <button id="scan-html-comments" type="button">Scan For HTML Comments</button>
         <button id="clear-html-comments" type="button" disabled>Clear Results</button>
@@ -253,7 +293,7 @@
         <ol id="html-comment-findings" aria-label="HTML comments"></ol>
     </section>
 
-    <section id="broken-links-review" role="tabpanel" aria-labelledby="links-monitor-tab" tabindex="0" data-resource-review="Link" hidden>
+    <section id="broken-links-review" role="tabpanel" aria-labelledby="links-monitor-tab" tabindex="0" data-resource-review="Link" data-page-action hidden>
         <h2>Broken Links Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
         <button id="checkBrokenLinks" type="button">Check Broken Links</button>
         <button type="button" data-clear-results disabled>Clear Results</button>
@@ -261,7 +301,7 @@
         <ol aria-label="Broken links"></ol>
     </section>
 
-    <section id="broken-images-review" role="tabpanel" aria-labelledby="images-monitor-tab" tabindex="0" data-resource-review="Image" hidden>
+    <section id="broken-images-review" role="tabpanel" aria-labelledby="images-monitor-tab" tabindex="0" data-resource-review="Image" data-page-action hidden>
         <h2>Broken Images Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
         <button id="checkBrokenImages" type="button">Check Broken Images</button>
         <button type="button" data-clear-results disabled>Clear Results</button>
@@ -269,7 +309,7 @@
         <ol aria-label="Broken images"></ol>
     </section>
 
-    <section id="traffic-monitor" role="tabpanel" aria-labelledby="traffic-monitor-tab" tabindex="0" hidden>
+    <section id="traffic-monitor" role="tabpanel" aria-labelledby="traffic-monitor-tab" tabindex="0" data-page-action hidden>
         <h2>Traffic Monitor (<span class="capture-count">0 matches</span>)</h2>
         <p>Search this tab’s HTTP request and response text, including traffic to other domains.</p>
         <label for="traffic-rules">Session-only rules (one per line)</label>
@@ -284,6 +324,12 @@
         </details>
         <textarea id="traffic-rules" aria-describedby="session-traffic-rule-syntax" rows="3" spellcheck="false" placeholder="Checkout email = qa+checkout@example.test"></textarea>
         <p><label><input id="include-saved-traffic-rules" type="checkbox" checked> Use saved rules from Options</label></p>
+        <details>
+            <summary>Ignore URLs</summary>
+            <label for="traffic-ignored-urls">Session-only URL patterns (one per line)</label>
+            <p id="traffic-ignore-help">Use a full URL, <code>"url"</code> for an exact literal, <code>?text</code> for a partial match, or <code>*pattern</code> for a regex. Manage saved patterns in Options → URL Ignore Lists.</p>
+            <textarea id="traffic-ignored-urls" aria-describedby="traffic-ignore-help" rows="3" spellcheck="false"></textarea>
+        </details>
         <button id="toggle-traffic-monitor" type="button" disabled>Start Monitoring</button>
         <button id="clear-traffic-matches" type="button" disabled>Clear Matches</button>
         <p id="traffic-status" role="status"></p>
@@ -292,16 +338,22 @@
         <ul id="traffic-matches" aria-label="Traffic matches"></ul>
     </section>
 
-    <section id="network-errors-monitor" role="tabpanel" aria-labelledby="network-errors-monitor-tab" tabindex="0" hidden>
+    <section id="network-errors-monitor" role="tabpanel" aria-labelledby="network-errors-monitor-tab" tabindex="0" data-page-action hidden>
         <h2>Network Errors (<span class="capture-count">0 errors</span>)</h2>
         <p>Collect HTTP 4xx and 5xx responses and failed network requests from this tab.</p>
+        <details>
+            <summary>Ignore URLs</summary>
+            <label for="network-errors-ignored-urls">Session-only URL patterns (one per line)</label>
+            <p id="network-errors-ignore-help">Use a full URL, <code>"url"</code> for an exact literal, <code>?text</code> for a partial match, or <code>*pattern</code> for a regex. Manage saved patterns in Options → URL Ignore Lists.</p>
+            <textarea id="network-errors-ignored-urls" aria-describedby="network-errors-ignore-help" rows="3" spellcheck="false"></textarea>
+        </details>
         <button id="toggle-network-errors-monitor" type="button" disabled>Start Monitoring</button>
         <button id="clear-network-errors-results" type="button" disabled>Clear Results</button>
         <p id="network-errors-status" role="status"></p>
         <ul id="network-errors-results" aria-label="Network errors"></ul>
     </section>
 
-    <section id="console-monitor" role="tabpanel" aria-labelledby="console-monitor-tab" tabindex="0" hidden>
+    <section id="console-monitor" role="tabpanel" aria-labelledby="console-monitor-tab" tabindex="0" data-page-action hidden>
         <h2>Console Monitor (<span class="capture-count">0 entries</span>)</h2>
         <p>Collect console messages and uncaught JavaScript errors from this tab.</p>
         <button id="toggle-console-monitor" type="button" disabled>Start Monitoring</button>
@@ -311,11 +363,16 @@
     </section>
 
     <p><i>Background Processes: Links <span id="linkQueueLength">0</span> - Images <span id="imageQueueLength">0</span></i></p>
+    <section aria-labelledby="monitor-notes-heading">
+        <h2 id="monitor-notes-heading">Notes from Monitors</h2>
+        <p id="monitor-notes-empty">No notes from monitors yet.</p>
+        <ul id="monitor-note-links"></ul>
+    </section>
     </div>
     </details>
 
-    <div data-focused-panel="notes-panel">
-        <h2>Add Note to log</h2>
+    <div id="note-editor" data-focused-panel="notes-panel">
+        <h2 id="note-editor-heading">Add Note to log</h2>
         <p>Format: (? question, ! bug, - todo, @customtype)</p>
         <textarea id="noteText" placeholder="Enter your note here..."></textarea>
         <br>
@@ -323,20 +380,28 @@
             <button id="saveNote">Save Note</button>
             <button id="cancelNote">Cancel</button>
         </div>
-        <label><input type="checkbox" id="withScreenshot"> Include screenshot</label>
-        <br>
-        <label><input type="checkbox" id="withElementScreenshot"> Include element screenshot</label>
-        <label id="note-screenshot-source-setting" hidden>
-            <span>Element to capture</span>
-            <select id="note-screenshot-source">
-                <option value="active">Active in page</option>
-                <option value="selected">Selected in Dev Tools</option>
-            </select>
-        </label>
+        <div data-page-action>
+            <label><input type="checkbox" id="withScreenshot"> Include screenshot</label>
+            <br>
+            <label><input type="checkbox" id="withElementScreenshot"> Include element screenshot</label>
+            <label id="note-screenshot-source-setting" hidden>
+                <span>Element to capture</span>
+                <select id="note-screenshot-source">
+                    <option value="active">Active in page</option>
+                    <option value="selected">Selected in Dev Tools</option>
+                </select>
+            </label>
+            <div id="note-locator-screenshots" hidden>
+                <label><input type="checkbox" id="withLocatorScreenshots"> Include element screenshots from note locators</label>
+            </div>
+            <div><button id="attach-region-screenshot" type="button">Attach Region Screenshot</button></div>
+        </div>
+        <ul id="note-region-attachments" aria-label="Captured regions" hidden></ul>
+        <ul id="note-recording-attachments" class="note-recordings" aria-label="Attached recordings" hidden></ul>
     </div>
 
     <div data-focused-panel="notes-panel">
-       <h2>Notes Collection</h2>
+       <h2 id="notes-collection-heading" tabindex="-1">Notes Collection</h2>
       <details style="margin-bottom: 10px;">
           <summary>Save/Load/Clear Notes</summary>
           <div style="margin-top: 5px;">
@@ -350,7 +415,7 @@
               <button id="clearNotes" style="margin-left: 10px; background-color: #ff6b6b; color: white;">Clear All Notes</button>
           </div>
       </details>
-      <details open style="margin-bottom: 10px;">
+      <details id="notes-collection" open style="margin-bottom: 10px;">
           <summary>Notes Collection</summary>
           <div style="margin-top: 5px; padding: 5px; border: 1px solid #ccc;">
               <label>Filter by Type: </label>
@@ -378,20 +443,24 @@
     <div id="tools-panel" role="tabpanel" aria-labelledby="tools-tab" tabindex="0" hidden></div>
     <div id="monitors-panel" role="tabpanel" aria-labelledby="monitors-tab" tabindex="0" hidden></div>
     <div id="options-container" role="tabpanel" aria-labelledby="options-tab" tabindex="0" data-save-on-leave hidden></div>
+    <dialog id="monitor-note-dialog" aria-labelledby="note-editor-heading"></dialog>
 
        <script src="../javascript/shared.js"></script>
+       <script src="../javascript/observatron_options.js"></script>
        <script src="../javascript/note_parser.js"></script>
        <script src="../javascript/inspected_element.js"></script>
        <script src="../javascript/capture_report.js"></script>
        <script src="monitor-tabs.js"></script>
+       <script src="region_screenshot.js"></script>
        <script src="sidepanel.js"></script>
+       <script src="../javascript/geometry_utils.js"></script>
+       <script src="region_recording.js"></script>
        <script src="../javascript/accessibility_scan.js"></script>
        <script src="accessibility.js"></script>
        <script src="html_comments.js"></script>
        <script src="resource_review.js"></script>
        <script src="../javascript/traffic_rules.js"></script>
        <script src="capture_monitors.js"></script>
-     <script src="../javascript/observatron_options.js"></script>
      <script src="../options/options.js"></script>
 </body>
 </html>
