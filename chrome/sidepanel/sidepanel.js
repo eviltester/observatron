@@ -4,6 +4,7 @@ const monitorNoteDialog = document.getElementById('monitor-note-dialog');
 
 const showPanelView = (() => {
     const tabs = [...document.querySelectorAll('#sidepanel-tabs [role="tab"]')];
+    const targetPage = document.getElementById('target-page');
     // Move the existing controls so the focused views share their state and handlers.
     const sharedControls = [...document.querySelectorAll('[data-focused-panel]')].map(control => {
         const home = document.createComment('Shared control position');
@@ -33,12 +34,16 @@ const showPanelView = (() => {
             if (panelId === panel.id) panel.append(control);
             else if (control.previousSibling !== home) home.after(control);
         }
+        if (panel.id === 'observatron-panel' && !noteEditor.hidden) {
+            document.getElementById('observatron-notes').open = true;
+        }
         for (const tab of tabs) {
             const active = tab === selected;
             tab.setAttribute('aria-selected', String(active));
             tab.tabIndex = active ? 0 : -1;
             document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
         }
+        targetPage.hidden = panel.id === 'options-container';
         window.scrollTo(0, 0);
         selected.focus({preventScroll: true});
         return true;
@@ -49,11 +54,11 @@ const showPanelView = (() => {
 })();
 
 function appendToNoteDraft(text) {
-    const draft = document.getElementById('noteText');
-    draft.value = draft.value ? `${draft.value}\n\n${text}` : text;
+    setNoteEditorOpen(true);
+    noteDraft.value = noteDraft.value ? `${noteDraft.value}\n\n${text}` : text;
     updateNoteLocatorScreenshots();
-    draft.focus();
-    draft.setSelectionRange(draft.value.length, draft.value.length);
+    noteDraft.focus();
+    noteDraft.setSelectionRange(noteDraft.value.length, noteDraft.value.length);
 }
 
 function focusPanelTop() {
@@ -214,6 +219,26 @@ async function refreshPanelTarget() {
     if (targetChanged) for (const observer of panelTargetObservers) observer(tab);
     if (tab) void syncClickedElementPorts(tab.id, true);
 }
+
+let panelTextZoomRevision = 0;
+
+async function refreshPanelTextZoom() {
+    const revision = ++panelTextZoomRevision;
+    const root = document.documentElement;
+    if (root.dataset.sidepanelTextSize !== 'tab-zoom') {
+        root.style.removeProperty('--sidepanel-tab-zoom');
+        return;
+    }
+
+    const tabId = shownPanelTab?.id;
+    const zoom = tabId === undefined ? 1 : await chrome.tabs.getZoom(tabId).catch(() => 1);
+    if (revision === panelTextZoomRevision) root.style.setProperty('--sidepanel-tab-zoom', zoom);
+}
+
+panelTargetObservers.add(refreshPanelTextZoom);
+chrome.tabs.onZoomChange.addListener(({tabId}) => {
+    if (tabId === shownPanelTab?.id) void refreshPanelTextZoom();
+});
 
 function renderTargetPageUrl(url) {
     const suffix = url?.search(/[?#]/) ?? -1;
@@ -464,7 +489,6 @@ if (panelInspectedTabId === undefined) {
         try {
             if (destination === 'autoNotes') {
                 if (!await showPanelView('notes-tab') || shownPanelTab?.id !== tabId || destinationId !== request.id) return;
-                document.getElementById('notes-collection').open = true;
                 const heading = document.getElementById('notes-collection-heading');
                 heading.focus({preventScroll: true});
                 heading.scrollIntoView({block: 'start'});
@@ -496,11 +520,14 @@ if (panelInspectedTabId === undefined) {
         const observed = panelAllowsPage(shownPanelTab) && observedHostname(shownPanelTab.url);
         status.textContent = domain ? (observed ? `Observing ${observed}` : 'Observation running')
             : domain === null ? 'Observation stopped' : 'Checking observation status…';
+        start.hidden = Boolean(domain);
+        stop.hidden = !domain;
         start.disabled = changing || domain !== null || !canObserve;
         stop.disabled = changing || !domain;
     }
 
     async function changeObservationFromPanel(action) {
+        const restoreFocus = [start, stop].includes(document.activeElement);
         changing = true;
         clearWarning();
         updateControls();
@@ -512,6 +539,9 @@ if (panelInspectedTabId === undefined) {
         } finally {
             changing = false;
             updateControls();
+            if (restoreFocus && document.activeElement === document.body) {
+                (domain ? stop : start).focus({preventScroll: true});
+            }
         }
     }
 
@@ -638,6 +668,7 @@ const noteScreenshotSource = document.getElementById('note-screenshot-source');
 const noteScreenshotSourceSetting = document.getElementById('note-screenshot-source-setting');
 const noteEditor = document.getElementById('note-editor');
 const noteDraft = document.getElementById('noteText');
+const newNoteButton = document.getElementById('new-note');
 const noteLocatorScreenshots = document.getElementById('note-locator-screenshots');
 const includeNoteLocatorScreenshots = document.getElementById('withLocatorScreenshots');
 const saveNoteButton = document.getElementById('saveNote');
@@ -647,6 +678,27 @@ const monitorNoteFeedback = warningForAction(document.getElementById('monitor-no
 let monitorDraft;
 let noteRegions = [];
 let noteRecordings = [];
+
+function setNoteEditorOpen(open) {
+    noteEditor.hidden = !open;
+    if (monitorDraft) return;
+    newNoteButton.parentElement.hidden = open;
+    if (open) {
+        const section = noteEditor.closest('#observatron-notes');
+        if (section) section.open = true;
+    }
+}
+
+newNoteButton.addEventListener('click', () => {
+    setNoteEditorOpen(true);
+    warningForAction(saveNoteButton).clearWarning();
+    noteDraft.focus();
+});
+
+function closeNoteEditor() {
+    setNoteEditorOpen(false);
+    newNoteButton.focus();
+}
 
 function updateNoteLocatorScreenshots() {
     const hasLocators = readNoteLocators(noteDraft.value).length > 0;
@@ -728,7 +780,8 @@ function appendToMonitorNoteDraft(text, locatorFindings) {
     if (monitorDraft || saveNoteButton.disabled || selectingRegion || !panelAllowsPage(shownPanelTab)) return;
     const placeholder = document.createComment('Note editor');
     noteEditor.before(placeholder);
-    monitorDraft = {placeholder, tab: shownPanelTab, text: noteDraft.value, pageScreenshot: includeNoteScreenshot.checked,
+    monitorDraft = {placeholder, tab: shownPanelTab, editorOpen: !noteEditor.hidden,
+        text: noteDraft.value, pageScreenshot: includeNoteScreenshot.checked,
         elementScreenshot: includeNoteElementScreenshot.checked, source: noteScreenshotSource.value, regions: noteRegions,
         locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings};
     monitorNoteFeedback.clearWarning();
@@ -742,6 +795,7 @@ function appendToMonitorNoteDraft(text, locatorFindings) {
     renderNoteRegions();
     renderNoteRecordings();
     monitorNoteDialog.append(noteEditor);
+    setNoteEditorOpen(true);
     monitorNoteDialog.showModal();
     appendToNoteDraft(text);
 }
@@ -766,6 +820,7 @@ monitorNoteDialog.addEventListener('close', () => {
     noteScreenshotSourceSetting.hidden = !saved.elementScreenshot;
     warningForAction(saveNoteButton).clearWarning();
     saved.placeholder.replaceWith(noteEditor);
+    setNoteEditorOpen(saved.editorOpen || Boolean(saved.text));
 });
 
 includeNoteElementScreenshot.addEventListener('change', () => {
@@ -827,6 +882,7 @@ registerPanelAction('saveNote', async () => {
         if (warning) monitorNoteFeedback.showWarning(warning);
         return;
     }
+    if (!warning && !noteDraft.value && !noteRegions.length && !noteRecordings.length) closeNoteEditor();
     return warning;
 });
 
@@ -840,6 +896,7 @@ document.getElementById('cancelNote').addEventListener('click', () => {
         removeNoteRegions(noteRegions);
         noteRecordings = [];
         renderNoteRecordings();
+        closeNoteEditor();
     }
 });
 
@@ -1050,6 +1107,8 @@ function populateTypeFilter() {
 function filterAndRenderNotes() {
     const typeFilter = document.getElementById('typeFilter').value;
     const statusFilter = document.getElementById('statusFilter').value;
+    const activeFilters = [typeFilter, statusFilter].filter(value => value !== 'all').length;
+    document.getElementById('active-note-filters').textContent = activeFilters ? ` (${activeFilters})` : '';
 
     let filteredNotes = allNotes;
 
@@ -1081,165 +1140,152 @@ function renderMonitorNoteLinks() {
         const row = document.createElement('li');
         const link = document.createElement('a');
         link.href = `#note-${encodeURIComponent(note.id)}`;
-        link.textContent = truncateNoteText(note.text.split(/\r?\n/, 1)[0]).truncated;
+        link.textContent = notePreview(note.text);
         link.addEventListener('click', event => {
             event.preventDefault();
             void openMonitorNote(note.id);
         });
-        const state = note.status === 'open' && isClosableNoteType(note.type) ? 'Open' : 'Closed';
-        row.append(link, ` · ${state}`);
+        const state = document.createElement('span');
+        state.className = 'note-state';
+        state.dataset.state = note.status === 'open' && isClosableNoteType(note.type) ? 'open' : 'closed';
+        state.textContent = state.dataset.state === 'open' ? 'Open' : 'Closed';
+        row.append(link, state);
         return row;
     }));
 }
 
 async function openMonitorNote(noteId) {
     if (!await showPanelView('notes-tab')) return;
-    document.getElementById('notes-collection').open = true;
     const selector = `.note-item[data-note-id="${CSS.escape(String(noteId))}"]`;
     if (!document.querySelector(selector)) clearFilters();
     const target = document.querySelector(selector);
     if (!target) return;
-    if (target.querySelector('[data-expanded="false"]')) target.querySelector('.expand-button')?.click();
-    target.tabIndex = -1;
-    target.focus({preventScroll: true});
+    target.open = true;
+    target.querySelector('summary').focus({preventScroll: true});
     target.scrollIntoView({block: 'start'});
 }
 
-function truncateNoteText(text) {
-    const maxLength = 60;
-    if (text.length <= maxLength) {
-        return { truncated: text, isTruncated: false };
-    }
-
-    // Check for newline within first 60 chars
-    const newlineIndex = text.indexOf('\n');
-    if (newlineIndex !== -1 && newlineIndex <= maxLength) {
-        const truncated = text.substring(0, newlineIndex);
-        return { truncated: truncated, isTruncated: text.length > truncated.length };
-    }
-
-    // Truncate at 60 chars, but try to break at word boundary
-    let truncated = text.substring(0, maxLength);
-    const lastSpaceIndex = truncated.lastIndexOf(' ');
-    if (lastSpaceIndex > maxLength * 0.7) { // Only break at space if it's not too far back
-        truncated = truncated.substring(0, lastSpaceIndex);
-    }
-
-    return { truncated: truncated + '...', isTruncated: true };
+function notePreview(text) {
+    return text.trimStart().split(/\r?\n/, 1)[0] || 'Empty note';
 }
 
 function renderNotes(notes) {
     const container = document.getElementById('notes-container');
-    container.innerHTML = '';
+    const openIds = new Set([...container.querySelectorAll('.note-item[open]')].map(item => item.dataset.noteId));
+    const focusedNote = document.activeElement?.closest('.note-item')?.dataset.noteId;
+    const sorted = [...notes].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    const empty = document.getElementById('saved-notes-empty');
+    const count = document.getElementById('saved-notes-count');
+    const countText = notes.length === allNotes.length
+        ? notes.length + (notes.length === 1 ? ' note' : ' notes')
+        : notes.length + ' of ' + allNotes.length + ' notes';
+    if (count.textContent !== countText) count.textContent = countText;
+    empty.hidden = notes.length > 0;
+    empty.textContent = allNotes.length ? 'No notes match these filters.' : 'No notes yet.';
+    container.hidden = !notes.length;
+    container.replaceChildren(...sorted.map(note => renderSavedNote(note, openIds.has(String(note.id)))));
 
-    if (notes.length === 0) {
-        container.innerHTML = '<p>No notes yet.</p>';
-        return;
+    if (focusedNote !== undefined) {
+        const current = [...container.querySelectorAll('.note-item')].find(item => item.dataset.noteId === focusedNote);
+        const target = current?.querySelector('summary') ?? document.getElementById('notes-collection-heading');
+        target.focus({preventScroll: true});
     }
-
-    // Sort notes by timestamp in descending order (most recent first)
-    notes.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-
-    notes.forEach(note => {
-        const noteDiv = document.createElement('div');
-        noteDiv.className = 'note-item';
-        noteDiv.style.border = '1px solid #ccc';
-        noteDiv.style.margin = '5px 0';
-        noteDiv.style.padding = '5px';
-        noteDiv.setAttribute('data-note-id', note.id);
-
-        // Display type without [] suffix
-        const displayType = note.type.endsWith('[]') ? note.type.slice(0, -2) : note.type;
-        const typeSpan = document.createElement('span');
-        typeSpan.textContent = `[${displayType}] `;
-        typeSpan.style.fontWeight = 'bold';
-
-        const textSpan = document.createElement('span');
-        const { truncated, isTruncated } = truncateNoteText(note.text);
-        textSpan.style.whiteSpace = 'pre-wrap';
-        textSpan.textContent = truncated;
-        textSpan.setAttribute('data-full-text', note.text);
-        textSpan.setAttribute('data-truncated', isTruncated ? 'true' : 'false');
-        textSpan.setAttribute('data-expanded', 'false');
-
-        const timestampSpan = document.createElement('small');
-        timestampSpan.textContent = ` (${new Date(note.timestamp).toLocaleString()})`;
-        timestampSpan.style.color = '#666';
-
-        // Only show status button for certain note types
-        const showStatusButton = isClosableNoteType(note.type);
-
-        noteDiv.appendChild(typeSpan);
-        noteDiv.appendChild(textSpan);
-
-        // Add expand/collapse button if text was truncated
-        if (isTruncated) {
-            const expandButton = document.createElement('button');
-            expandButton.textContent = 'Show More';
-            expandButton.style.marginLeft = '5px';
-            expandButton.className = 'expand-button';
-            expandButton.setAttribute('data-note-id', note.id);
-            expandButton.addEventListener('click', () => toggleNoteExpansion(note.id));
-            noteDiv.appendChild(expandButton);
-        }
-
-        // Add status button - position depends on current status
-        if (showStatusButton) {
-            const statusButton = document.createElement('button');
-            statusButton.textContent = note.status === 'open' ? 'Close' : 'Open';
-            statusButton.onclick = () => toggleNoteStatus(note.id);
-
-            if (note.status === 'open') {
-                // "Close" button goes at the beginning
-                noteDiv.insertBefore(statusButton, noteDiv.firstChild);
-            } else {
-                // "Open" button goes after the expand button (or text span if no expand button)
-                const insertAfter = isTruncated ? noteDiv.querySelector('.expand-button') : textSpan;
-                if (insertAfter) {
-                    insertAfter.parentNode.insertBefore(statusButton, insertAfter.nextSibling);
-                } else {
-                    noteDiv.appendChild(statusButton);
-                }
-            }
-        }
-
-        // Add closing note if present
-        if (note.closingNote) {
-            const closingDiv = document.createElement('div');
-            closingDiv.style.fontStyle = 'italic';
-            closingDiv.style.color = '#666';
-            closingDiv.style.marginTop = '5px';
-            closingDiv.textContent = `Closed: ${note.closingNote}`;
-            noteDiv.appendChild(closingDiv);
-        }
-
-        noteDiv.appendChild(timestampSpan);
-
-        if (Array.isArray(note.recordings) && note.recordings.length) {
-            const recordings = document.createElement('ul');
-            recordings.className = 'note-recordings';
-            recordings.setAttribute('aria-label', 'Attached recordings');
-            for (const filename of note.recordings) {
-                const row = document.createElement('li');
-                row.textContent = filename;
-                recordings.append(row);
-            }
-            noteDiv.append(recordings);
-        }
-
-        if (note.status === 'open' && note.type !== 'note') addNoteTypeEditor(noteDiv, note);
-
-        // Style based on status - for 'note' type, always treat as closed
-        const effectiveStatus = note.type === 'note' ? 'closed' : note.status;
-        if (effectiveStatus === 'closed') {
-            noteDiv.style.opacity = '0.6';
-        }
-
-        container.appendChild(noteDiv);
-    });
 }
 
-function addNoteTypeEditor(noteDiv, note) {
+const noteTypeLabels = {note: 'Note', question: 'Question', todo: 'To-do', bug: 'Bug'};
+
+function renderSavedNote(note, open) {
+    const item = document.createElement('li');
+    const entry = document.createElement('details');
+    entry.className = 'note-item';
+    entry.dataset.noteId = note.id;
+    entry.open = open;
+
+    const summary = document.createElement('summary');
+    summary.className = 'note-summary';
+    const heading = document.createElement('span');
+    const title = document.createElement('span');
+    title.className = 'note-summary-title';
+    title.textContent = notePreview(note.text);
+    const meta = document.createElement('span');
+    meta.className = 'note-summary-meta';
+    const type = document.createElement('span');
+    const displayType = note.type.replace(/\[\]$/, '');
+    type.textContent = Object.hasOwn(noteTypeLabels, displayType) ? noteTypeLabels[displayType] : displayType;
+    meta.append(type);
+
+    const closable = isClosableNoteType(note.type);
+    if (closable) {
+        const state = document.createElement('span');
+        state.className = 'note-state';
+        state.dataset.state = note.status === 'open' ? 'open' : 'closed';
+        state.textContent = state.dataset.state === 'open' ? 'Open' : 'Closed';
+        meta.append(state);
+    }
+    const date = new Date(note.timestamp);
+    if (!Number.isNaN(date.valueOf())) {
+        const time = document.createElement('time');
+        time.className = 'note-summary-time';
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+        meta.append(time);
+    }
+    heading.append(title, meta);
+    summary.append(heading);
+
+    const content = document.createElement('div');
+    content.className = 'note-content';
+    const text = document.createElement('p');
+    text.className = 'note-text';
+    text.textContent = note.text;
+    const timestamp = document.createElement('small');
+    timestamp.textContent = date.toLocaleString();
+    content.append(text, timestamp);
+
+    if (note.closingNote) {
+        const closing = document.createElement('p');
+        closing.className = 'note-closure';
+        closing.textContent = 'Closing note: ' + note.closingNote;
+        content.append(closing);
+    }
+    if (Array.isArray(note.recordings) && note.recordings.length) {
+        const recordings = document.createElement('ul');
+        recordings.className = 'note-recordings';
+        recordings.setAttribute('aria-label', 'Attached recordings');
+        for (const filename of note.recordings) {
+            const recording = document.createElement('li');
+            recording.textContent = filename;
+            recordings.append(recording);
+        }
+        content.append(recordings);
+    }
+
+    if (closable || (note.status === 'open' && note.type !== 'note')) {
+        const commands = document.createElement('div');
+        commands.className = 'note-commands control-row';
+        content.append(commands);
+        if (closable) {
+            const statusButton = document.createElement('button');
+            statusButton.type = 'button';
+            statusButton.textContent = note.status === 'open' ? 'Close Note' : 'Reopen Note';
+            const error = document.createElement('p');
+            error.className = 'note-edit-error';
+            error.setAttribute('role', 'alert');
+            statusButton.addEventListener('click', () => {
+                if (note.status === 'open') showClosingNoteInput(content, note, statusButton);
+                else void setSavedNoteStatus(note.id, 'open', statusButton, error);
+            });
+            commands.append(statusButton);
+            content.append(error);
+        }
+        if (note.status === 'open' && note.type !== 'note') addNoteTypeEditor(content, commands, note);
+    }
+    entry.append(summary, content);
+    item.append(entry);
+    return item;
+}
+
+function addNoteTypeEditor(content, commands, note) {
     const change = document.createElement('button');
     change.type = 'button';
     change.textContent = 'Change Type';
@@ -1250,9 +1296,8 @@ function addNoteTypeEditor(noteDiv, note) {
     const label = document.createElement('label');
     const type = document.createElement('select');
     const existing = new Set(allNotes.map(item => item.type));
-    const builtIn = {note: 'Note', question: 'Question', todo: 'To-do', bug: 'Bug'};
     for (const value of [...standardNoteTypes, ...[...existing].filter(value => !standardNoteTypes.includes(value)).sort()]) {
-        const name = Object.hasOwn(builtIn, value) ? builtIn[value]
+        const name = Object.hasOwn(noteTypeLabels, value) ? noteTypeLabels[value]
             : value.endsWith('[]') ? `${value.slice(0, -2)} (open/close)` : value;
         type.add(new Option(name + (isClosableNoteType(value) ? '' : ' (closes note)'), value));
     }
@@ -1275,7 +1320,10 @@ function addNoteTypeEditor(noteDiv, note) {
     const error = document.createElement('p');
     error.className = 'note-edit-error';
     error.setAttribute('role', 'alert');
-    form.append(label, customLabel, save, cancel, error);
+    const actions = document.createElement('div');
+    actions.className = 'note-edit-actions control-row';
+    actions.append(cancel, save);
+    form.append(label, customLabel, actions, error);
 
     function showCustomInput() {
         const useCustomType = type.value === '';
@@ -1317,121 +1365,63 @@ function addNoteTypeEditor(noteDiv, note) {
         }
     });
     showCustomInput();
-    noteDiv.append(change, form);
+    commands.append(change);
+    content.append(form);
 }
 
-async function toggleNoteStatus(noteId) {
-    const noteDiv = document.querySelector(`[data-note-id="${noteId}"]`);
-    const note = allNotes.find(item => item.id === noteId);
-    if (!noteDiv || !note || !isClosableNoteType(note.type)) return;
-
-    const existingInput = noteDiv.querySelector('.closing-note-input');
-    if (!existingInput && note.status === 'open') {
-        showClosingNoteInput(noteId);
-        return;
-    }
-
+async function setSavedNoteStatus(noteId, status, button, error, closingNote) {
+    button.disabled = true;
+    error.textContent = '';
     try {
-        const status = existingInput ? 'closed' : 'open';
-        await sendPanelAction('setNoteStatus', undefined, {noteId, status, closingNote: existingInput?.value});
+        await sendPanelAction('setNoteStatus', undefined, {noteId, status, closingNote});
     } catch (failure) {
-        let error = noteDiv.querySelector('.note-status-error');
-        if (!error) {
-            error = document.createElement('p');
-            error.className = 'note-status-error note-edit-error';
-            error.setAttribute('role', 'alert');
-            noteDiv.append(error);
-        }
         error.textContent = failure.message;
+    } finally {
+        button.disabled = false;
     }
 }
 
-function showClosingNoteInput(noteId) {
-    const noteDiv = document.querySelector(`[data-note-id="${noteId}"]`);
-    if (!noteDiv) return;
-
-    // Hide the status button temporarily
-    const statusButton = noteDiv.querySelector('button');
-    if (statusButton) statusButton.style.display = 'none';
-
-    // Create input container
-    const inputContainer = document.createElement('div');
-    inputContainer.style.marginTop = '5px';
-
-    const inputLabel = document.createElement('label');
-    inputLabel.textContent = 'Closing note: ';
-    inputLabel.style.fontSize = '12px';
-    inputLabel.style.color = '#666';
-
+function showClosingNoteInput(content, note, statusButton) {
+    const form = document.createElement('form');
+    form.className = 'note-close-fields';
+    const label = document.createElement('label');
     const input = document.createElement('textarea');
-    input.className = 'closing-note-input';
-    input.placeholder = 'e.g., done, raised as JIRA-123';
-    input.style.width = '200px';
-    input.style.height = '40px';
-    input.style.marginRight = '5px';
-    input.style.resize = 'vertical';
+    input.rows = 2;
+    input.value = note.closingNote ?? '';
+    input.placeholder = 'e.g., fixed in JIRA-123';
+    label.append('Closing note (optional)', input);
 
-    // Get existing closing note if reopening and re-closing
-    chrome.storage.local.get(['observatron_notes'], function(result) {
-        const notes = result.observatron_notes || [];
-        const note = notes.find(n => n.id === noteId);
-        if (note && note.closingNote) {
-            input.value = note.closingNote;
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => {
+        form.remove();
+        statusButton.hidden = false;
+        statusButton.focus();
+    });
+    const confirm = document.createElement('button');
+    confirm.type = 'submit';
+    confirm.textContent = 'Confirm Close';
+    const actions = document.createElement('div');
+    actions.className = 'note-edit-actions control-row';
+    actions.append(cancel, confirm);
+    const error = document.createElement('p');
+    error.className = 'note-edit-error';
+    error.setAttribute('role', 'alert');
+    form.append(label, actions, error);
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        cancel.disabled = true;
+        try {
+            await setSavedNoteStatus(note.id, 'closed', confirm, error, input.value);
+        } finally {
+            cancel.disabled = false;
         }
-        input.focus();
     });
 
-    const confirmButton = document.createElement('button');
-    confirmButton.textContent = 'Confirm Close';
-    confirmButton.onclick = () => toggleNoteStatus(noteId);
-
-    const cancelButton = document.createElement('button');
-    cancelButton.textContent = 'Cancel';
-    cancelButton.style.marginLeft = '5px';
-    cancelButton.onclick = () => {
-        // Hide input and show status button again
-        inputContainer.remove();
-        if (statusButton) statusButton.style.display = 'inline-block';
-    };
-
-    inputContainer.appendChild(inputLabel);
-    inputContainer.appendChild(input);
-    inputContainer.appendChild(confirmButton);
-    inputContainer.appendChild(cancelButton);
-
-    // Insert after the timestamp
-    const timestampSpan = noteDiv.querySelector('small');
-    if (timestampSpan) {
-        timestampSpan.parentNode.insertBefore(inputContainer, timestampSpan.nextSibling);
-    } else {
-        noteDiv.appendChild(inputContainer);
-    }
-}
-
-function toggleNoteExpansion(noteId) {
-    const noteDiv = document.querySelector(`.note-item[data-note-id="${CSS.escape(String(noteId))}"]`);
-    if (!noteDiv) return;
-
-    const textSpan = noteDiv.querySelector('span[data-full-text]');
-    const expandButton = noteDiv.querySelector('.expand-button');
-
-    if (!textSpan || !expandButton) return;
-
-    const isExpanded = textSpan.getAttribute('data-expanded') === 'true';
-    const fullText = textSpan.getAttribute('data-full-text');
-
-    if (isExpanded) {
-        // Collapse
-        const { truncated } = truncateNoteText(fullText);
-        textSpan.textContent = truncated;
-        expandButton.textContent = 'Show More';
-        textSpan.setAttribute('data-expanded', 'false');
-    } else {
-        // Expand
-        textSpan.textContent = fullText;
-        expandButton.textContent = 'Show Less';
-        textSpan.setAttribute('data-expanded', 'true');
-    }
+    statusButton.hidden = true;
+    content.append(form);
+    input.focus();
 }
 
 // Listen for storage changes to update notes and session display
@@ -1463,6 +1453,12 @@ function updateQueueStatus() {
 // Load notes on page load
 document.addEventListener('DOMContentLoaded', function() {
     loadNotes();
+    if (panelInspectedTabId === undefined) {
+        // Take Note opens this page as a standalone browser tab.
+        void chrome.tabs.getCurrent().then(async tab => {
+            if (tab?.url === location.href && await showPanelView('notes-tab')) newNoteButton.click();
+        }).catch(() => {});
+    }
     loadSessionName();
     updateQueueStatus(); // Initial update
     setInterval(updateQueueStatus, 2000); // Update every 2 seconds

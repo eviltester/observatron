@@ -113,6 +113,9 @@ Options.prototype.setFolderStructure = function(value){
 function getDefaultOptions() {
     return {
         engaged: false,
+        sidepanelTheme: 'system',
+        sidepanelTextSize: 'default',
+        sidepanelTextScale: 100,
         limitObservedDomains: true,
         observedDomains: '',
         onScrollEvent: true,

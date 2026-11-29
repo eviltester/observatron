@@ -3,153 +3,15 @@
 <head>
     <meta charset="utf-8">
     <title>Observatron Note</title>
-    <style>
-        html { scroll-padding-top: 3rem; }
-        body { font-family: Arial, sans-serif; padding: 20px; }
-        textarea { width: 100%; height: 100px; }
-        button { margin: 5px; }
-        #observation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
-        #observation-controls button { margin: 0; }
-        #domain-scope-notice { padding: 8px; border: 1px solid #c18d26; margin: 8px 0; }
-        [data-page-action][inert] { opacity: 0.55; }
-        #monitor-note-dialog { width: min(420px, calc(100% - 40px)); box-sizing: border-box; }
-        #monitor-note-dialog textarea { box-sizing: border-box; }
-        #monitor-note-links { padding-inline-start: 22px; }
-        #monitor-note-links li + li { margin-top: 4px; }
-        #note-region-attachments { padding-inline-start: 0; list-style: none; }
-        #note-region-attachments li { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-        #note-region-attachments img { width: auto; height: auto; max-width: 110px; max-height: 68px; border: 1px solid #bbb; }
-        .note-recordings { padding-inline-start: 22px; overflow-wrap: anywhere; }
-        #observation-icon { width: 18px; height: 18px; object-fit: contain; }
-        #observation-status { font-size: .85rem; overflow-wrap: anywhere; }
-        #sidepanel-tabs {
-            position: sticky;
-            top: 0;
-            z-index: 1;
-            display: flex;
-            flex-wrap: wrap;
-            margin-bottom: 16px;
-            border-bottom: 1px solid #b8bec5;
-            background: Canvas;
-        }
-        #sidepanel-tabs button {
-            flex: 1;
-            margin: 0;
-            padding: 8px 4px;
-            border: 0;
-            border-bottom: 3px solid transparent;
-            background: transparent;
-            color: inherit;
-            font: inherit;
-            cursor: pointer;
-        }
-        #sidepanel-tabs button[aria-selected="true"] { border-bottom-color: Highlight; font-weight: bold; }
-        #sidepanel-tabs button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
-        #target-page { margin: 1em 0; }
-        #target-page-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-        #target-page-location { display: flex; flex: 1 1 14rem; align-items: baseline; gap: 5px; min-width: 0; }
-        #target-page-label { white-space: nowrap; }
-        #target-page-url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-        #target-page-actions { display: flex; gap: 6px; }
-        #target-page-actions button { margin: 0; min-height: 26px; }
-        #copy-target-page-url { display: inline-grid; place-items: center; min-width: 28px; }
-        .copy-icon { display: inline-block; position: relative; width: 16px; height: 16px; }
-        .copy-icon::before, .copy-icon::after {
-            content: ''; position: absolute; box-sizing: border-box;
-            width: 11px; height: 11px; border: 1px solid currentColor; border-radius: 2px;
-        }
-        .copy-icon::before { top: 1px; left: 1px; }
-        .copy-icon::after { bottom: 1px; right: 1px; background: ButtonFace; }
-        #target-page-copy-feedback { font-size: .85rem; }
-        .note-type-editor { margin-top: 6px; }
-        .note-type-editor label:not([hidden]) { display: block; margin: 4px 0; }
-        .note-edit-error { color: #a83325; }
-        #element-note-actions { margin: 8px 0; }
-        #element-note-caption, #element-screenshot-caption { font-weight: bold; }
-        .panel-action-wrapper { display: inline-block; vertical-align: top; max-width: 100%; }
-        .tool-group { min-inline-size: 0; margin: 0 0 8px; padding: 5px 8px 8px; border: 1px solid #b8bec5; border-radius: 6px; }
-        .tool-group legend { padding: 0 4px; font-size: 0.875rem; font-weight: 600; }
-        #element-selector-screenshot { margin: 4px 0; }
-        #element-screenshot-selector { box-sizing: border-box; max-width: 100%; }
-        .panel-action-warning:not([hidden]) {
-            display: flex;
-            align-items: start;
-            justify-content: space-between;
-            gap: 8px;
-            margin: 4px 0 8px;
-            padding: 6px 8px;
-            border: 1px solid #a83325;
-            border-inline-start-width: 4px;
-            border-radius: 4px;
-            background: #fff2ee;
-            color: #75251c;
-            overflow-wrap: anywhere;
-        }
-        .panel-action-warning button {
-            flex: none;
-            min-width: 24px;
-            min-height: 24px;
-            margin: 0;
-            border: 0;
-            background: transparent;
-            color: inherit;
-            font: bold 18px/1 Arial, sans-serif;
-            cursor: pointer;
-        }
-        #observatron-monitors, #monitor-workspace { margin: 14px 0; }
-        #observatron-monitors > summary { font-weight: bold; cursor: pointer; }
-        #observatron-monitors [data-monitor-summary] { white-space: nowrap; }
-        #monitor-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #b8bec5; }
-        #monitor-tabs button {
-            margin: 0;
-            padding: 6px 8px;
-            border: 0;
-            border-bottom: 2px solid transparent;
-            background: transparent;
-            color: inherit;
-            font: inherit;
-            cursor: pointer;
-        }
-        #monitor-tabs button[aria-selected="true"] { border-bottom-color: Highlight; font-weight: bold; }
-        #monitor-tabs button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
-        .monitor-badge { font-weight: bold; white-space: nowrap; }
-        #monitor-workspace [role="tabpanel"] { margin: 10px 0; overflow-wrap: anywhere; }
-        #monitor-workspace [role="tabpanel"] > h2 { font-size: 1.1rem; margin: 10px 0; }
-        .review-spinner:not([hidden]) {
-            display: inline-block;
-            box-sizing: border-box;
-            width: .8em;
-            height: .8em;
-            margin-inline-start: .45em;
-            vertical-align: -.05em;
-            border: 2px solid currentColor;
-            border-inline-end-color: transparent;
-            border-radius: 50%;
-            animation: review-spin .8s linear infinite;
-        }
-        @keyframes review-spin { to { transform: rotate(360deg); } }
-        @media (prefers-reduced-motion: reduce) { .review-spinner:not([hidden]) { animation: none; } }
-        #accessibility-findings details { margin: 8px 0; }
-        #accessibility-findings li + li, [data-resource-review] li + li { margin-top: 8px; }
-        .accessibility-guidance { white-space: pre-wrap; }
-        #accessibility-findings pre, #html-comment-findings pre, #traffic-matches pre, #network-errors-results pre, #console-results pre {
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-            max-height: 14em;
-            overflow: auto;
-            padding: 8px;
-            border: 1px solid #ccc;
-        }
-        #traffic-matches li + li, #network-errors-results li + li, #console-results li + li { margin-top: 8px; }
-    </style>
+    <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
 
     <div id="observation-controls" role="group" aria-label="Observation controls" data-action-group>
-        <img id="observation-icon" src="../icons/red.png" width="18" height="18" alt="">
-        <button id="start-observing" type="button" disabled>Start Observing</button>
-        <button id="stop-observing" type="button" disabled>Stop Observing</button>
+        <img id="observation-icon" src="../icons/red.png" width="12" height="12" alt="">
         <span id="observation-status" role="status">Checking observation status…</span>
+        <button id="start-observing" type="button" disabled>Start Observing</button>
+        <button id="stop-observing" type="button" disabled hidden>Stop Observing</button>
     </div>
 
     <div id="sidepanel-tabs" role="tablist" aria-label="Observatron sidebar">
@@ -168,7 +30,7 @@
             </div>
             <div id="target-page-actions">
                 <button id="copy-target-page-url" type="button" aria-label="Copy full page URL" title="Copy full page URL" disabled><span class="copy-icon" aria-hidden="true"></span></button>
-                <button id="create-target-page-note" data-page-action type="button" disabled>Create Note</button>
+                <button id="create-target-page-note" data-page-action type="button" disabled>Note for URL</button>
             </div>
             <span id="target-page-copy-feedback" role="status"></span>
         </div>
@@ -185,10 +47,7 @@
     </template>
 
     <div id="observatron-panel" role="tabpanel" aria-labelledby="observatron-tab" tabindex="0">
-    <div class="panel-action-wrapper" data-focused-panel="tools-panel">
-        <button id="toggle-page-hud" type="button" disabled>Show HUD</button>
-    </div>
-    <div data-focused-panel="notes-panel" style="margin-bottom:10px">
+    <div class="session-section" data-focused-panel="notes-panel">
         <div id="sessionDisplay">
             <strong>Session:</strong> <span id="sessionPath">observatron/YYYY/MM/DD/</span>
             <button id="editSessionName">Edit</button>
@@ -202,59 +61,59 @@
         </div>
     </div>
 
-    <fieldset class="tool-group" data-focused-panel="tools-panel" data-page-action>
-        <legend>Screenshots</legend>
-        <div class="panel-action-wrapper">
-            <button id="takeScreenshot">Take Screenshot</button>
-        </div>
-        <div class="panel-action-wrapper">
-            <div data-action-group>
-                <button id="capture-region" type="button">Capture Region</button>
-                <label><input id="region-with-note" type="checkbox"> Save with note</label>
+    <details id="observatron-tools" class="observatron-section">
+        <summary>Tools</summary>
+        <div class="section-content" data-focused-panel="tools-panel">
+            <div class="panel-action-wrapper">
+                <button id="toggle-page-hud" type="button" disabled>Show HUD</button>
             </div>
-            <p id="region-capture-status" role="status" hidden></p>
+            <fieldset class="tool-group" data-page-action>
+                <legend>Page</legend>
+                <div class="panel-action-wrapper">
+                    <button id="takeScreenshot" type="button">Take Screenshot</button>
+                </div>
+                <div class="panel-action-wrapper">
+                    <button id="savePage" type="button" title="Downloads an offline copy of the current page as a single .mhtml file. Open it in Chrome to review.">Save Page</button>
+                </div>
+            </fieldset>
+            <fieldset class="tool-group">
+                <legend>Region</legend>
+                <div data-page-action>
+                    <div data-action-group>
+                        <button id="capture-region" type="button">Capture Region</button>
+                        <label><input id="region-with-note" type="checkbox"> Save with note</label>
+                    </div>
+                    <p id="region-capture-status" role="status" hidden></p>
+                </div>
+                <div class="region-recording-controls" data-action-group>
+                    <button id="start-region-recording" type="button" data-page-action>Start Region Recording</button>
+                    <button id="stop-region-recording" type="button" hidden>Stop and Save</button>
+                    <label data-page-action><input id="recording-with-note" type="checkbox"> Save with note</label>
+                    <span id="region-recording-spinner" class="review-spinner" aria-hidden="true" hidden></span>
+                    <span id="region-recording-status" role="status" hidden></span>
+                </div>
+            </fieldset>
+            <fieldset class="tool-group" data-page-action>
+                <legend>Element</legend>
+                <div id="element-screenshot-actions">
+                    <div data-action-group role="group" aria-label="Element screenshot source">
+                        <button id="takeActiveElementScreenshot" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active in Page</button>
+                        <button id="takeElementScreenshot" data-element-source="selected" type="button" title="Open DevTools for the target page and select an element in Elements" disabled>Selected in DevTools</button>
+                    </div>
+                    <details id="element-selector-screenshot">
+                        <summary>By CSS Selector</summary>
+                        <form data-action-group>
+                            <label for="element-screenshot-selector">CSS selector</label>
+                            <input id="element-screenshot-selector" type="text" placeholder="e.g. #search-button" required spellcheck="false">
+                            <button id="takeSelectorScreenshot" type="submit">Take Screenshot</button>
+                        </form>
+                    </details>
+                </div>
+            </fieldset>
         </div>
-        <div id="element-screenshot-actions" class="panel-action-wrapper">
-            <div data-action-group role="group" aria-labelledby="element-screenshot-caption">
-                <span id="element-screenshot-caption">Take Element Screenshot:</span>
-                <button id="takeActiveElementScreenshot" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active</button>
-                <button id="takeElementScreenshot" data-element-source="selected" type="button" title="Open DevTools for the target page and select an element in Elements" disabled>Selected in Dev Tools</button>
-            </div>
-            <details id="element-selector-screenshot">
-                <summary>By CSS Selector</summary>
-                <form data-action-group>
-                    <label for="element-screenshot-selector">CSS selector</label>
-                    <input id="element-screenshot-selector" type="text" placeholder="e.g. #search-button" required spellcheck="false">
-                    <button id="takeSelectorScreenshot" type="submit">Take Screenshot</button>
-                </form>
-            </details>
-        </div>
-    </fieldset>
-    <fieldset class="tool-group" data-focused-panel="tools-panel">
-        <legend>Video recording</legend>
-        <div data-action-group>
-            <button id="start-region-recording" type="button" data-page-action>Start Region Recording</button>
-            <button id="stop-region-recording" type="button" hidden>Stop and Save</button>
-            <label data-page-action><input id="recording-with-note" type="checkbox"> Save with note</label>
-            <span id="region-recording-spinner" class="review-spinner" aria-hidden="true" hidden></span>
-            <span id="region-recording-status" role="status" hidden></span>
-        </div>
-    </fieldset>
-    <fieldset class="tool-group" data-focused-panel="tools-panel" data-page-action>
-        <legend>Page export</legend>
-        <div class="panel-action-wrapper">
-            <button id="savePage" title="Downloads an offline copy of the current page as a single .mhtml file. Open it in Chrome to review.">Save Page</button>
-        </div>
-    </fieldset>
-    <div id="element-note-actions" data-focused-panel="notes-panel" data-page-action>
-        <div data-action-group role="group" aria-labelledby="element-note-caption">
-            <span id="element-note-caption">Add Element Note:</span>
-            <button id="addActiveElement" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active in page</button>
-            <button id="addSelectedElement" data-element-source="selected" type="button" title="Open DevTools for the target page and select an element in Elements" disabled>Selected in Dev Tools</button>
-        </div>
-    </div>
+    </details>
 
-    <details id="observatron-monitors">
+    <details id="observatron-monitors" class="observatron-section">
     <summary>Monitors -
         <span data-monitor-summary="accessibility-review">Axe<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
         <span data-monitor-summary="html-comments-review">HTML Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
@@ -266,51 +125,76 @@
     </summary>
     <div id="monitor-workspace" data-focused-panel="monitors-panel">
     <div id="monitor-tabs" role="tablist" aria-label="Reviews and monitors" data-page-action>
+        <div class="monitor-tab-group" role="group" aria-label="Reviews">
+        <span class="monitor-tab-group-label" aria-hidden="true">Reviews</span>
         <button id="axe-monitor-tab" type="button" role="tab" aria-selected="true" aria-controls="accessibility-review">Axe<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
-        <button id="html-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="html-comments-review" tabindex="-1">HTML Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        <button id="html-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="html-comments-review" tabindex="-1">Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="links-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="broken-links-review" tabindex="-1">Links<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="images-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="broken-images-review" tabindex="-1">Images<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        </div>
+        <div class="monitor-tab-group" role="group" aria-label="Live monitors">
+        <span class="monitor-tab-group-label" aria-hidden="true">Live</span>
         <button id="traffic-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="traffic-monitor" tabindex="-1">Traffic<span class="monitor-badge" hidden></span></button>
-        <button id="network-errors-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="network-errors-monitor" tabindex="-1">Network Errors<span class="monitor-badge" hidden></span></button>
+        <button id="network-errors-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="network-errors-monitor" tabindex="-1">Network<span class="monitor-badge" hidden></span></button>
         <button id="console-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="console-monitor" tabindex="-1">Console<span class="monitor-badge" hidden></span></button>
+        </div>
     </div>
 
     <section id="accessibility-review" role="tabpanel" aria-labelledby="axe-monitor-tab" tabindex="0" data-page-action>
-        <h2>Axe Accessibility Review<span id="accessibility-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
-        <button id="checkAccessibility" type="button">Check Accessibility</button>
-        <button id="checkResponsiveAccessibility" type="button">Check Responsive Accessibility</button>
-        <button id="clearAccessibility" type="button" disabled>Clear Results</button>
+        <div class="report-heading">
+            <h2>Axe Accessibility Review<span id="accessibility-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" id="clearAccessibility" type="button" disabled>Clear Results</button>
+        </div>
+        <div class="control-row">
+            <button id="checkAccessibility" class="primary-action" type="button">Check Accessibility</button>
+            <button id="checkResponsiveAccessibility" type="button">Check Responsive</button>
+        </div>
         <p id="accessibility-status" role="status"></p>
         <div id="accessibility-findings"></div>
     </section>
 
     <section id="html-comments-review" role="tabpanel" aria-labelledby="html-monitor-tab" tabindex="0" data-page-action hidden>
-        <h2>HTML Comments Review<span id="html-comments-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+        <div class="report-heading">
+            <h2>HTML Comments Review<span id="html-comments-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" id="clear-html-comments" type="button" disabled>Clear Results</button>
+        </div>
         <button id="scan-html-comments" type="button">Scan For HTML Comments</button>
-        <button id="clear-html-comments" type="button" disabled>Clear Results</button>
         <button id="export-html-comments" type="button" disabled>Save to Markdown</button>
         <p id="html-comments-status" role="status"></p>
         <ol id="html-comment-findings" aria-label="HTML comments"></ol>
     </section>
 
     <section id="broken-links-review" role="tabpanel" aria-labelledby="links-monitor-tab" tabindex="0" data-resource-review="Link" data-page-action hidden>
-        <h2>Broken Links Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+        <div class="report-heading">
+            <h2>Broken Links Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" type="button" data-clear-results disabled>Clear Results</button>
+        </div>
         <button id="checkBrokenLinks" type="button">Check Broken Links</button>
-        <button type="button" data-clear-results disabled>Clear Results</button>
         <p role="status"></p>
-        <ol aria-label="Broken links"></ol>
+        <table class="report-table" aria-label="Broken links">
+            <thead><tr><th scope="col" class="report-status-column">Status</th><th scope="col">Link</th></tr></thead>
+            <tbody></tbody>
+        </table>
     </section>
 
     <section id="broken-images-review" role="tabpanel" aria-labelledby="images-monitor-tab" tabindex="0" data-resource-review="Image" data-page-action hidden>
-        <h2>Broken Images Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+        <div class="report-heading">
+            <h2>Broken Images Review<span class="resource-review-count" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" type="button" data-clear-results disabled>Clear Results</button>
+        </div>
         <button id="checkBrokenImages" type="button">Check Broken Images</button>
-        <button type="button" data-clear-results disabled>Clear Results</button>
         <p role="status"></p>
-        <ol aria-label="Broken images"></ol>
+        <table class="report-table" aria-label="Broken images">
+            <thead><tr><th scope="col" class="report-status-column">Status</th><th scope="col">Image</th></tr></thead>
+            <tbody></tbody>
+        </table>
     </section>
 
     <section id="traffic-monitor" role="tabpanel" aria-labelledby="traffic-monitor-tab" tabindex="0" data-page-action hidden>
-        <h2>Traffic Monitor (<span class="capture-count">0 matches</span>)</h2>
+        <div class="report-heading">
+            <h2>Traffic Monitor (<span class="capture-count">0 matches</span>)</h2>
+            <button class="report-clear" id="clear-traffic-matches" type="button" disabled>Clear Matches</button>
+        </div>
         <p>Search this tab’s HTTP request and response text, including traffic to other domains.</p>
         <label for="traffic-rules">Session-only rules (one per line)</label>
         <details id="session-traffic-rule-syntax">
@@ -331,7 +215,6 @@
             <textarea id="traffic-ignored-urls" aria-describedby="traffic-ignore-help" rows="3" spellcheck="false"></textarea>
         </details>
         <button id="toggle-traffic-monitor" type="button" disabled>Start Monitoring</button>
-        <button id="clear-traffic-matches" type="button" disabled>Clear Matches</button>
         <p id="traffic-status" role="status"></p>
         <button id="save-selected-traffic-rules" type="button" disabled>Save Selected Rules to Options</button>
         <p id="traffic-save-status" role="status" hidden></p>
@@ -339,7 +222,10 @@
     </section>
 
     <section id="network-errors-monitor" role="tabpanel" aria-labelledby="network-errors-monitor-tab" tabindex="0" data-page-action hidden>
-        <h2>Network Errors (<span class="capture-count">0 errors</span>)</h2>
+        <div class="report-heading">
+            <h2>Network Errors (<span class="capture-count">0 errors</span>)</h2>
+            <button class="report-clear" id="clear-network-errors-results" type="button" disabled>Clear Results</button>
+        </div>
         <p>Collect HTTP 4xx and 5xx responses and failed network requests from this tab.</p>
         <details>
             <summary>Ignore URLs</summary>
@@ -348,21 +234,25 @@
             <textarea id="network-errors-ignored-urls" aria-describedby="network-errors-ignore-help" rows="3" spellcheck="false"></textarea>
         </details>
         <button id="toggle-network-errors-monitor" type="button" disabled>Start Monitoring</button>
-        <button id="clear-network-errors-results" type="button" disabled>Clear Results</button>
         <p id="network-errors-status" role="status"></p>
-        <ul id="network-errors-results" aria-label="Network errors"></ul>
+        <table class="report-table" aria-label="Network errors">
+            <thead><tr><th scope="col" class="report-status-column">Status</th><th scope="col">Request</th></tr></thead>
+            <tbody id="network-errors-results"></tbody>
+        </table>
     </section>
 
     <section id="console-monitor" role="tabpanel" aria-labelledby="console-monitor-tab" tabindex="0" data-page-action hidden>
-        <h2>Console Monitor (<span class="capture-count">0 entries</span>)</h2>
+        <div class="report-heading">
+            <h2>Console Monitor (<span class="capture-count">0 entries</span>)</h2>
+            <button class="report-clear" id="clear-console-results" type="button" disabled>Clear Results</button>
+        </div>
         <p>Collect console messages and uncaught JavaScript errors from this tab.</p>
         <button id="toggle-console-monitor" type="button" disabled>Start Monitoring</button>
-        <button id="clear-console-results" type="button" disabled>Clear Results</button>
         <p id="console-status" role="status"></p>
         <ul id="console-results" aria-label="Console messages and JavaScript errors"></ul>
     </section>
 
-    <p><i>Background Processes: Links <span id="linkQueueLength">0</span> - Images <span id="imageQueueLength">0</span></i></p>
+    <p class="monitor-background-status">Background Processes: Links <span id="linkQueueLength">0</span> - Images <span id="imageQueueLength">0</span></p>
     <section aria-labelledby="monitor-notes-heading">
         <h2 id="monitor-notes-heading">Notes from Monitors</h2>
         <p id="monitor-notes-empty">No notes from monitors yet.</p>
@@ -371,72 +261,95 @@
     </div>
     </details>
 
-    <div id="note-editor" data-focused-panel="notes-panel">
-        <h2 id="note-editor-heading">Add Note to log</h2>
-        <p>Format: (? question, ! bug, - todo, @customtype)</p>
-        <textarea id="noteText" placeholder="Enter your note here..."></textarea>
-        <br>
-        <div data-action-group>
-            <button id="saveNote">Save Note</button>
-            <button id="cancelNote">Cancel</button>
-        </div>
-        <div data-page-action>
-            <label><input type="checkbox" id="withScreenshot"> Include screenshot</label>
-            <br>
-            <label><input type="checkbox" id="withElementScreenshot"> Include element screenshot</label>
-            <label id="note-screenshot-source-setting" hidden>
-                <span>Element to capture</span>
-                <select id="note-screenshot-source">
-                    <option value="active">Active in page</option>
-                    <option value="selected">Selected in Dev Tools</option>
-                </select>
-            </label>
-            <div id="note-locator-screenshots" hidden>
-                <label><input type="checkbox" id="withLocatorScreenshots"> Include element screenshots from note locators</label>
+    <details id="observatron-notes" class="observatron-section">
+        <summary>Notes</summary>
+        <div class="section-content" data-focused-panel="notes-panel">
+            <div id="element-note-actions" data-page-action>
+                <div data-action-group role="group" aria-labelledby="element-note-caption">
+                    <span id="element-note-caption">Add Element Note:</span>
+                    <button id="addActiveElement" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active in page</button>
+                    <button id="addSelectedElement" data-element-source="selected" type="button" title="Open DevTools for the target page and select an element in Elements" disabled>Selected in Dev Tools</button>
+                </div>
             </div>
-            <div><button id="attach-region-screenshot" type="button">Attach Region Screenshot</button></div>
-        </div>
-        <ul id="note-region-attachments" aria-label="Captured regions" hidden></ul>
-        <ul id="note-recording-attachments" class="note-recordings" aria-label="Attached recordings" hidden></ul>
-    </div>
 
-    <div data-focused-panel="notes-panel">
-       <h2 id="notes-collection-heading" tabindex="-1">Notes Collection</h2>
-      <details style="margin-bottom: 10px;">
-          <summary>Save/Load/Clear Notes</summary>
-          <div style="margin-top: 5px;">
-              <select id="exportFormat" style="margin-right: 10px;">
-                  <option value="txt">Text (.txt)</option>
-                  <option value="json">JSON (.json)</option>
-              </select>
-              <button id="saveNotes">Save Notes As...</button>
-              <button id="loadNotes" style="margin-left: 10px;">Load Notes</button>
-              <input type="file" id="notesFileInput" accept=".json" style="display: none;">
-              <button id="clearNotes" style="margin-left: 10px; background-color: #ff6b6b; color: white;">Clear All Notes</button>
-          </div>
-      </details>
-      <details id="notes-collection" open style="margin-bottom: 10px;">
-          <summary>Notes Collection</summary>
-          <div style="margin-top: 5px; padding: 5px; border: 1px solid #ccc;">
-              <label>Filter by Type: </label>
-              <select id="typeFilter">
-                  <option value="all">All Types</option>
-                  <option value="note">Notes</option>
-                  <option value="question">Questions</option>
-                  <option value="todo">Todos</option>
-                  <option value="bug">Bugs</option>
-              </select>
-              <label style="margin-left: 10px;">Status: </label>
-              <select id="statusFilter">
-                  <option value="all">All Status</option>
-                  <option value="open">Open</option>
-                  <option value="closed">Closed</option>
-              </select>
-              <button id="clearFilters" style="margin-left: 10px;">Clear Filters</button>
-          </div>
-          <div id="notes-container"></div>
-      </details>
-    </div>
+            <div id="new-note-actions">
+                <button id="new-note" class="primary-action" type="button" aria-controls="note-editor">New Note</button>
+            </div>
+            <div id="note-editor" hidden>
+                <h2 id="note-editor-heading">Add Note to Log</h2>
+                <p id="note-format">Format: (? question, ! bug, - todo, @customtype)</p>
+                <textarea id="noteText" aria-labelledby="note-editor-heading" aria-describedby="note-format" placeholder="Enter your note here..."></textarea>
+                <div class="note-attachment-options" data-page-action>
+                    <label><input type="checkbox" id="withScreenshot"> Include screenshot</label>
+                    <label><input type="checkbox" id="withElementScreenshot"> Include element screenshot</label>
+                    <label id="note-screenshot-source-setting" hidden>
+                        <span>Element to capture</span>
+                        <select id="note-screenshot-source">
+                            <option value="active">Active in page</option>
+                            <option value="selected">Selected in Dev Tools</option>
+                        </select>
+                    </label>
+                    <div id="note-locator-screenshots" hidden>
+                        <label><input type="checkbox" id="withLocatorScreenshots"> Include element screenshots from note locators</label>
+                    </div>
+                    <div><button id="attach-region-screenshot" type="button">Attach Region Screenshot</button></div>
+                </div>
+                <ul id="note-region-attachments" aria-label="Captured regions" hidden></ul>
+                <ul id="note-recording-attachments" class="note-recordings" aria-label="Attached recordings" hidden></ul>
+                <div class="note-editor-footer" data-action-group>
+                    <button id="cancelNote" type="button">Cancel</button>
+                    <button id="saveNote" class="primary-action" type="button">Save Note</button>
+                </div>
+            </div>
+
+            <section class="notes-collection-section" aria-labelledby="notes-collection-heading">
+              <header class="notes-collection-header">
+                  <h2 id="notes-collection-heading" tabindex="-1">Saved Notes</h2>
+                  <span id="saved-notes-count" role="status"></span>
+              </header>
+              <div class="notes-collection-tools">
+              <details class="note-management">
+                  <summary>Manage Notes</summary>
+                  <div class="control-row">
+                      <select id="exportFormat" aria-label="Export format">
+                          <option value="txt">Text (.txt)</option>
+                          <option value="json">JSON (.json)</option>
+                      </select>
+                      <button id="saveNotes">Save Notes As...</button>
+                      <button id="loadNotes">Load Notes</button>
+                      <input type="file" id="notesFileInput" accept=".json" hidden>
+                      <button id="clearNotes">Clear All Notes</button>
+                  </div>
+              </details>
+              <details class="note-filter-controls">
+                  <summary>Filters<span id="active-note-filters"></span></summary>
+                  <div class="control-row note-filters">
+                      <label>Type
+                      <select id="typeFilter">
+                          <option value="all">All Types</option>
+                          <option value="note">Notes</option>
+                          <option value="question">Questions</option>
+                          <option value="todo">Todos</option>
+                          <option value="bug">Bugs</option>
+                      </select>
+                      </label>
+                      <label>Status
+                      <select id="statusFilter">
+                          <option value="all">All Status</option>
+                          <option value="open">Open</option>
+                          <option value="closed">Closed</option>
+                      </select>
+                      </label>
+                      <button id="clearFilters">Clear Filters</button>
+                  </div>
+              </details>
+              </div>
+              <ul id="notes-container" aria-labelledby="notes-collection-heading" hidden></ul>
+              <p id="saved-notes-empty" hidden></p>
+            </section>
+        </div>
+    </details>
+
     </div>
 
     <div id="notes-panel" role="tabpanel" aria-labelledby="notes-tab" tabindex="0" hidden></div>

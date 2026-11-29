@@ -41,6 +41,12 @@
         status.textContent = `${count ? `${label} found` : 'No HTML comments found'} on ${url}`;
         for (const [index, comment] of comments.entries()) {
             const item = document.createElement('li');
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            const preview = comment.trim().split('\n', 1)[0];
+            summary.textContent = preview
+                ? `Comment ${index + 1} · ${preview.length > 90 ? preview.slice(0, 90) + '…' : preview}`
+                : `Comment ${index + 1}`;
             const pre = document.createElement('pre');
             const code = document.createElement('code');
             code.textContent = comment;
@@ -51,7 +57,8 @@
             add.textContent = 'Add to Note Draft';
             add.setAttribute('aria-label', `Add to Note Draft (comment ${index + 1})`);
             add.addEventListener('click', () => appendToMonitorNoteDraft(`HTML comment\nPage: ${url}\n\n${comment}`));
-            item.append(pre, add);
+            details.append(summary, pre, add);
+            item.append(details);
             findings.append(item);
         }
     }

@@ -3,10 +3,10 @@
 for (const review of document.querySelectorAll('[data-resource-review]')) {
     const assetType = review.dataset.resourceReview;
     const assetName = assetType.toLowerCase();
-    const scanButton = review.querySelector('button');
+    const scanButton = review.querySelector('button:not([data-clear-results])');
     const clearButton = review.querySelector('[data-clear-results]');
     const status = review.querySelector('[role="status"]');
-    const findings = review.querySelector('ol');
+    const findings = review.querySelector('tbody');
     const countLabel = review.querySelector('.resource-review-count');
     let displayedId;
     let reportRunning = false;
@@ -22,10 +22,15 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
     }
 
     function renderFinding(asset) {
-        const item = document.createElement('li');
-        const address = document.createElement('strong');
+        const row = findings.insertRow();
+        const response = document.createElement('code');
+        response.className = 'report-status';
+        response.textContent = asset.getStatus ?? asset.headStatus ?? 'Failed';
+        row.insertCell().append(response);
+        const evidence = document.createElement('details');
+        const address = document.createElement('summary');
         address.textContent = asset.url;
-        const detail = document.createElement('div');
+        const detail = document.createElement('p');
         const label = assetType === 'Link' ? 'Link text' : 'Alt text';
         const statuses = `HEAD ${asset.headStatus}, GET ${asset.getStatus}`;
         detail.textContent = `${label}: ${asset.text} · ${statuses}`;
@@ -36,8 +41,8 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
         add.addEventListener('click', () => appendToMonitorNoteDraft(
             `! Broken ${assetName}\nPage: ${asset.source}\nURL: ${asset.url}\n${label}: ${asset.text}\n${statuses}`
         ));
-        item.append(address, detail, add);
-        findings.append(item);
+        evidence.append(address, detail, add);
+        row.insertCell().append(evidence);
     }
 
     function renderReport(report) {

@@ -73,7 +73,7 @@ Initiate a note taking using the separate web page by:
 - using the context menu
 - the keyboard short cut
 
-Or "Show Side Panel" to show the side panel with note taking functionality.
+In the side panel, select **Notes → New Note**. You can also expand **Notes** on the **Observatron** tab and select **New Note** there.
 
 Or use the Observatron panel in the dev tools.
 
@@ -103,7 +103,7 @@ Type of notes are:
 - "-" `todo`
 - "@anythingyouwant" where "anythingyouwant" is the type you want
 
-In **Notes Collection**, use **Change Type** on an open note to choose a built-in or custom type. Types that support opening and closing keep the note open. A custom type ending in `[]` supports both statuses.
+In **Saved Notes**, each row shows the date and local time. Expand a note to see its contents and actions. Use **Change Type** on an open note to choose a built-in or custom type. A custom type ending in `[]` supports both statuses.
 
 When saving a note with **Include element screenshot**, choose the last clicked element or the selection in DevTools. The note links to the cropped image when capture succeeds. If a screenshot fails, Observatron saves the note and shows the reason below **Save Note**.
 
@@ -115,57 +115,57 @@ This can help you cross-reference screenshots to notes, although the timestampin
 
 ## Observed Domains
 
-**Options → Observed Domains** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.
+**Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.
 
 **Start Observing** adds the current tab’s full hostname, including any subdomain. An excluded page shows an **Add Domain** button and disables page actions. Running monitors pause while that tab is outside the list and resume when it returns. Clear **Limit observation to listed domains** to allow all HTTP and HTTPS pages.
 
 ## On-page HUD
 
-Click **Show HUD** at the top of **Observatron** or **Tools** to display a floating summary in the target tab. The header shows whether Observatron is observing the page. Drag the header to move the HUD, or focus the header and use the arrow keys. Click the header to collapse it. Use **×** on the HUD or **Hide HUD** in the side panel to close it.
+Click **Show HUD** in **Tools** or in the **Tools** section of **Observatron** to display a floating summary in the target tab. The header shows whether Observatron is observing the page. Drag the header to move the HUD, or focus the header and use the arrow keys. Click the header to collapse it. Use **×** on the HUD or **Hide HUD** in the side panel to close it.
 
-Select a scanner or monitor count in the HUD to open its report in the side panel. Select **AutoNotes saved** to open the Notes Collection. Numbers change colour when their values change. The HUD stays open in the same position when you navigate to another web page in that tab. On an excluded domain it shows **Outside scope** and disables the report links.
+Select a scanner or monitor count in the HUD to open its report in the side panel. Select **AutoNotes saved** to open **Saved Notes**. Numbers change colour when their values change. The HUD stays open in the same position when you navigate to another web page in that tab. On an excluded domain it shows **Outside scope** and disables the report links.
 
 ## Page Checks
 
 Open the Observatron side panel or the **Test Observatron** panel in Chrome DevTools.
 
-Expand **Monitors** on the **Observatron** page to see the **Axe**, **HTML Comments**, **Links**, **Images**, **Traffic**, **Network Errors**, and **Console** subtabs. The section starts collapsed. Its heading lists each monitor, its count when it has results, and a spinner while a review runs. The dedicated **Monitors** tab opens directly to the same subtabs and shows their combined total. The counts change colour when new results arrive.
+Expand **Monitors** on the **Observatron** page to see the **Axe**, **Comments**, **Links**, **Images**, **Traffic**, **Network**, and **Console** subtabs. On-demand reviews and live monitors are grouped separately. The section starts collapsed. Its heading lists each monitor, its count when it has results, and a spinner while a review runs. The dedicated **Monitors** tab opens directly to the same subtabs and shows their combined total. The counts change colour when new results arrive.
 
-The URL below the tabs shows which page Observatron is targeting. Hover over it to see the full address. The copy button copies the full URL, and **Create Note** adds it to the note draft. The sidebar follows the active browser tab. The DevTools panel stays with the tab it is inspecting.
+The URL below the tabs shows which page Observatron is targeting. Hover over it to see the full address. The copy button copies the full URL, and **Note for URL** adds it to the note draft. The URL row is hidden in **Options**. The sidebar follows the active browser tab. The DevTools panel stays with the tab it is inspecting.
 
 **Add to Note Draft** on a monitor finding opens the note editor over the report, with the usual screenshot and element screenshot options. **Notes from Monitors** lists the notes saved from findings with their open or closed status. Select a link to open the Notes tab, scroll to the saved note, and expand it.
 
-Under **Add Element Note**, **Active in page** becomes available after you click an element that is still on the target page. **Selected in Dev Tools** is available while DevTools is open for that tab and uses the selection from **DevTools → Elements**. Both actions include the source URL in your draft. **Take Element Screenshot** also has a **By CSS Selector** option for selectors that match one element in the main document. Warnings appear below the action and clear after 15 seconds or when you click **×**.
+Under **Add Element Note**, **Active in page** becomes available after you click an element that is still on the target page. **Selected in Dev Tools** is available while DevTools is open for that tab and uses the selection from **DevTools → Elements**. Both actions include the source URL in your draft. The **Element** group in **Tools** also has a **By CSS Selector** option for selectors that match one element in the main document. Warnings appear below the action and clear after 15 seconds or when you click **×**.
 
-In **Tools**, select **Capture Region**, then drag across the visible page and release. Press **Esc** to cancel. Observatron saves the selected PNG and an event JSON file. Tick **Save with note** before capturing to open the note editor with the region attached.
+Under **Tools → Region**, select **Capture Region**, then drag across the visible page and release. Press **Esc** to cancel. Observatron saves the selected PNG and an event JSON file. Tick **Save with note** before capturing to open the note editor with the region attached.
 
-For video, select **Tools → Start Region Recording**, drag the rectangle, and release to start. A red and green outline marks the recorded area and stays fixed while the page scrolls. An on-page **Stop** button appears below the region when there is room, or moves to another side to stay clear of the recording. In Tools, **Stop and Save** takes the place of the start button and shows a spinner while Chrome saves the WebM video. If Chrome requires access to the current tab, right-click the Observatron toolbar icon and choose **Tools → Start Region Recording**. Keep the side panel open while recording. A change to the source page or viewport ends the recording and saves the frames already captured.
+For video, select **Tools → Region → Start Region Recording**, drag the rectangle, and release to start. A red and green outline marks the recorded area and stays fixed while the page scrolls. An on-page **Stop** button appears below the region when there is room, or moves to another side to stay clear of the recording. In Tools, **Stop and Save** takes the place of the start button and shows a spinner while Chrome saves the WebM video. If Chrome requires access to the current tab, right-click the Observatron toolbar icon and choose **Tools → Start Region Recording**. Keep the side panel open while recording. A change to the source page or viewport ends the recording and saves the frames already captured.
 
-Check **Save with note** in the **Video recording** group before you start. After the WebM downloads, Observatron attaches it to your note draft and fills in the source page URL. Edit the draft and select **Save Note** to keep the recording with the note. The WebM is already downloaded when you remove it from the draft or cancel the note.
+Check **Save with note** beside **Start Region Recording** in the **Region** group before you start. After the WebM downloads, Observatron attaches it to your note draft and fills in the source page URL. Edit the draft and select **Save Note** to keep the recording with the note. The WebM is already downloaded when you remove it from the draft or cancel the note.
 
 In the note editor, select **Attach Region Screenshot** to capture one or more regions. Each preview is captured when you release the pointer and stays with the draft when you scroll or navigate. **Save Note** downloads the PNGs and adds them to the note. Remove individual previews with **Remove**, or use **Cancel** to discard the draft’s captures.
 
 - Select **Links** or **Images** and run the check to see failed URLs and their HTTP results. Use **Add to Note Draft** on any finding you want to record or **Clear Results** to empty the review. Both checks can also run during automated observation when enabled in Options.
-- Select **HTML Comments** and click **Scan For HTML Comments** to see the comments on the page. **Add to Note Draft** copies an individual comment to your draft, and **Save to Markdown** exports the full scan. **Clear Results** clears the review.
-- Select **Axe** and click **Check Accessibility** to run axe-core on the current page's main document. The heading shows the number of confirmed issues. Expand a finding to see its affected elements. **Needs Manual Review** lists checks axe could not decide, with the rule ID, guidance, and elements to inspect. **Show on Page** scrolls to an element and outlines it for five seconds. **Take Screenshot** crops the element from the scan while it is still on the page, including for a page-load report. **Show HTML** displays the captured snippet. Use **Add to Note Draft** for the whole finding or **Add Element to Note Draft** for one element. **Clear Results** clears the review while preserving your draft.
+- Select **Comments** and click **Scan For HTML Comments** to see the comments on the page. **Add to Note Draft** copies an individual comment to your draft, and **Save to Markdown** exports the full scan. **Clear Results** clears the review.
+- Select **Axe** and click **Check Accessibility** to run axe-core on the current page's main document. The heading shows the number of confirmed issues. Expand a finding to see its affected elements. **Needs Review** lists checks axe could not decide, with the rule ID, guidance, and elements to inspect. **Show on Page** scrolls to an element and outlines it for five seconds. **Take Screenshot** crops the element from the scan while it is still on the page, including for a page-load report. Expand an element’s selector to see its captured HTML. Use **Add to Note Draft** for the whole finding or **Add Element to Note Draft** for one element. **Clear Results** clears the review while preserving your draft.
 - A draft containing element locators automatically selects **Include element screenshots from note locators**. Saving captures each element on the active page and records the locators in the note JSON even if you uncheck the option. If a capture fails, Observatron saves the note and reports which element it could not capture. To add a locator by hand, put it on its own line, for example `Element locator: {"pageUrl":"https://example.com/form","selectors":["#submit"]}`. For an element inside an open shadow root, list the host selector first and the element selector last.
-- Select **Axe → Check Responsive Accessibility** to run axe-core at 360, 768, and 1280 CSS pixels wide. The check temporarily resizes the current tab's viewport and restores it when the scan finishes. The report groups confirmed issues and manual checks by width. Expand a finding to see its selector and HTML, or add it to a note draft with the viewport width.
+- Select **Axe → Check Responsive** to run axe-core at 360, 768, and 1280 CSS pixels wide. The check temporarily resizes the current tab's viewport and restores it when the scan finishes. Use the **Viewport** picker to review confirmed issues and manual checks at each width. Expand a finding to see its selector and HTML, or add it to a note draft with the viewport width.
 
-In **Options → Event Logging**, enable a page-load review for HTML comments, accessibility, broken links, or broken images to check pages as you browse an observed domain. Each defaults to populating its review section. A spinner appears on the review tab while the check runs, including in AutoNotes mode. Select **AutoNotes** to save findings automatically.
+In **Options → Reviews on page load**, enable a review for HTML comments, accessibility, broken links, or broken images to check pages as you browse an observed domain. Each defaults to populating its review section. A spinner appears on the review tab while the check runs, including in AutoNotes mode. Select **AutoNotes** to save findings automatically.
 
 ## Traffic Monitor
 
 Traffic Monitor brings the request and response text checks from [CDP Test Support](https://github.com/eviltester/cdptestsupport) into Observatron. Use it to find unexpected destinations for synthetic test data or to catch server messages you did not see in the UI.
 
-Turn on **Traffic Monitoring** in **Options → Event Logging** to start the monitor for the panel's target tab using the saved rules. Its button reads **Monitoring On - configure via options**. Switch the option off to stop automatic monitoring and use the manual controls.
+Turn on **Traffic monitoring** in **Options → Live monitors** to start the monitor for the panel's target tab using the saved rules. Its button reads **Monitoring On - configure via options**. Switch the option off to stop automatic monitoring and use the manual controls.
 
 1. Open the Observatron side panel, or select **Test Observatron** in Chrome DevTools. Both panels show the same report for the monitored tab.
 2. Select **Traffic** and add temporary rules under **Session-only rules**, one rule per line. **Use saved rules from Options** is checked by default. Uncheck it to run only the session rules.
 3. Click **Start Monitoring**, then exercise the feature. The monitor checks completed HTTP and HTTPS requests from that tab, including requests to other domains. The Traffic tab shows the match count and changes colour as matches arrive.
-4. Tick the matches whose rules you want to reuse and click **Save Selected Rules to Options**. Manage these rules under **Options → Saved Traffic Rules**, where you can also add rules directly. Manual runs load saved rules when you click **Start Monitoring**. Automatic runs pick up changes as you save them.
+4. Tick the matches whose rules you want to reuse and click **Save Selected Rules to Options**. Manage these rules under **Options → Live monitors → Saved Traffic Rules**, where you can also add rules directly. Manual runs load saved rules when you click **Start Monitoring**. Automatic runs pick up changes as you save them.
 5. Expand **Match details** to see the request URL, including query parameters, and a short excerpt highlighting the first occurrence in the request or response body. **Add to Note Draft** records the resource path and match location. **Clear Matches** empties the list, and **Stop Monitoring** ends the run.
 
-Use the same rule syntax in Traffic Monitor and **Options → Saved Traffic Rules**.
+Use the same rule syntax in Traffic Monitor and **Options → Live monitors → Saved Traffic Rules**.
 
 ```text
 Checkout email = qa+checkout@example.test
@@ -182,13 +182,13 @@ The monitor reports the rule name, request or response, HTTP method, resource UR
 
 ## Network Errors
 
-Select **Network Errors** and click **Start Monitoring** to collect HTTP 4xx and 5xx responses and failed network requests independently of any Traffic rules. Expand an error for the request URL, HTTP method, page or frame URL, resource type, error, and time. Use **Add to Note Draft** to keep an error or **Clear Results** to empty the report.
+Select **Network** and click **Start Monitoring** to collect HTTP 4xx and 5xx responses and failed network requests independently of any Traffic rules. Expand an error for the request URL, HTTP method, page or frame URL, resource type, error, and time. Use **Add to Note Draft** to keep an error or **Clear Results** to empty the report.
 
-In **Options → Event Logging**, turn on **Network Errors** to start it automatically for the panel's target tab. **Log as Network Errors Report** is the default. Select **Log network errors as AutoNotes** to save each new error to the Notes Collection as it occurs.
+In **Options → Live monitors**, turn on **Network errors** to start it automatically for the panel's target tab. **Log as Network Errors Report** is the default. Select **Log network errors as AutoNotes** to save each new error to **Saved Notes** as it occurs.
 
 ### Ignoring request URLs
 
-Use **Ignore URLs** in **Traffic** or **Network Errors** to add patterns for that tab’s manual run. For reusable patterns, set each monitor’s list in **Options → URL Ignore Lists**. Saved patterns apply to manual and automatic monitoring. Changes to a saved list take effect while the monitor runs.
+Use **Ignore URLs** in **Traffic** or **Network** to add patterns for that tab’s manual run. For reusable patterns, set each monitor’s list in **Options → Live monitors → URL Ignore Lists**. Saved patterns apply to manual and automatic monitoring. Changes to a saved list take effect while the monitor runs.
 
 Enter one case-sensitive pattern per line. Patterns are matched against the request URL as shown in the result details, including any query string.
 
@@ -199,7 +199,7 @@ Enter one case-sensitive pattern per line. Patterns are matched against the requ
 
 ## Console Monitor
 
-Select **Console** and click **Start Monitoring** to collect page console messages and uncaught JavaScript errors as you test. Expand an entry for its full message, location, and stack trace when available. Click **Add to Note Draft** to keep an entry, or **Clear Results** to empty the review. Turn on **Console Logging** in **Options → Event Logging** to start it automatically for the panel's target tab.
+Select **Console** and click **Start Monitoring** to collect page console messages and uncaught JavaScript errors as you test. Expand an entry for its full message, location, and stack trace when available. Click **Add to Note Draft** to keep an entry, or **Clear Results** to empty the review. Turn on **Console logging** in **Options → Live monitors** to start it automatically for the panel's target tab.
 
 Traffic, Network Errors, and Console have separate controls and share one debugger connection per tab. Chrome shows its debugging banner while the debugger is attached. Stopping all monitors releases the connection. Each report keeps the latest 100 results for that tab. Capture continues when you switch tabs or close the panel, and closing the monitored tab discards its temporary rules and reports. The monitors' start and stop controls are separate from automated observation.
 
@@ -222,6 +222,8 @@ Right-click the Observatron toolbar icon. **Show Side Panel** comes first, follo
 ## Options Screen
 
 The sidebar's **Options** tab saves settings when you switch to another tab. On the standalone Options page, opened from the extension menu or `chrome://extensions`, click **Save** to apply changes.
+
+Under **Side panel appearance**, choose **System**, **Light**, or **Dark**. Use a text-size preset, enter a custom percentage from 50% to 300%, or select **Follow active tab zoom**. At 100%, the custom setting uses the default side-panel text size.
 
 ![Earlier standalone Options layout](release/options-screenshot-1280x800.png)
 
@@ -256,7 +258,7 @@ All images are stored in your downloads folder so you can easily find them and s
 
 You can also save logs of: bugs, todos, questions, or any custom information. To do this:
 
-- From the context menu, choose **Tools → Take Note**, or switch to **Notes** in the sidebar.
+- From the context menu, choose **Tools → Take Note**, or select **Notes → New Note** in the sidebar.
 - Write your note and choose any screenshots to include.
 - Click **Save Note** to save the note and its attachments to your downloads.
 
@@ -351,6 +353,11 @@ show notes in side-bar
 
 # Versions
 
+- 1.0.6
+   - Restyled the side panel with compact outlined tabs, subtle section dividers, and light and dark themes. Added text-size presets, custom scaling, and a mode that follows the active tab’s zoom.
+   - Put the collapsible sections in the **Observatron** tab in **Tools → Monitors → Notes** order. Grouped capture tools by **Page**, **Region**, and **Element**, and grouped settings by task in **Options**.
+   - Added **New Note** to open the editor on demand. Saved notes show their date, time, and status in expandable rows. **Note for URL** pre-fills the full active URL, and the URL row stays out of **Options**.
+   - Grouped reviews separately from live monitors. Added compact tables for Axe, broken links and images, and network errors, with expandable evidence and **Clear Results** beside report headings.
 - 1.0.5
    - Limit observation to configured hostnames and subdomains while keeping third-party requests from those tabs in scope. Traffic and Network Errors have separate saved and session URL ignore lists with exact, partial, and regular expression matches.
    - Added a draggable on-page HUD with observation status, live scanner and monitor counts, and an AutoNotes count. Its position survives navigation, and its counts open the corresponding sidebar views.

@@ -73,7 +73,7 @@
 
     function setupMonitor(kind, listId, clearId, singular, plural, render) {
         const view = {kind, singular, plural, render, rows: new Map(),
-            heading: document.querySelector(`#${kind}-monitor > h2`),
+            heading: document.querySelector(`#${kind}-monitor .report-heading h2`),
             ignoreInput: document.getElementById(`${kind}-ignored-urls`),
             list: document.getElementById(listId),
             toggle: document.getElementById(`toggle-${kind}-monitor`),
@@ -190,8 +190,9 @@
             const state = report[view.kind];
             const savesAutoNotes = view === networkErrors && state.running && state.output === 'notes';
             const count = `${state.total} ${savesAutoNotes ? 'reported ' : ''}${state.total === 1 ? view.singular : view.plural}`;
-            view.heading.querySelector('.capture-count').textContent = count;
-            view.heading.style.color = monitorTabs.setCount(`${view.kind}-monitor`, state.total, state.items[0]?.id);
+            const headingCount = view.heading.querySelector('.capture-count');
+            headingCount.textContent = count;
+            headingCount.style.color = monitorTabs.setCount(`${view.kind}-monitor`, state.total, state.items[0]?.id);
             const automatic = automaticOptions[view.kind];
             view.toggle.textContent = automatic ? 'Monitoring On - configure via options'
                 : state.running ? 'Stop Monitoring' : 'Start Monitoring';
@@ -298,17 +299,33 @@
     }
 
     function renderNetworkError(error) {
-        const item = document.createElement('li');
+        const row = document.createElement('tr');
         const details = document.createElement('details');
         const summary = document.createElement('summary');
         const url = new URL(error.requestUrl);
-        summary.textContent = `${error.problem} · ${error.method} ${url.origin}${url.pathname}`;
+        const httpStatus = /^HTTP (\d{3})(?:\s+(.*))?$/.exec(error.problem);
+        const code = document.createElement('code');
+        code.className = 'report-status';
+        code.textContent = httpStatus?.[1] ?? 'Failed';
+        row.insertCell().append(code);
+        const request = document.createElement('span');
+        request.textContent = `${error.method} ${url.host}${url.pathname}`;
+        summary.append(request);
+        details.append(summary);
+        const cell = row.insertCell();
+        const reason = httpStatus ? httpStatus[2] : error.problem;
+        if (reason) {
+            const reasonLabel = document.createElement('span');
+            reasonLabel.className = 'network-error-reason';
+            reasonLabel.textContent = reason;
+            summary.append(reasonLabel);
+        }
         const evidence = document.createElement('pre');
         const text = formatNetworkError(error);
         evidence.textContent = text;
-        details.append(summary, evidence);
-        item.append(details, noteButton(text));
-        return item;
+        details.append(evidence, noteButton(text));
+        cell.append(details);
+        return row;
     }
 
     function renderConsoleEntry({level, message, location, stack, time}) {

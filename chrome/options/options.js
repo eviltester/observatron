@@ -7,7 +7,7 @@ function buildOptionsUI(containerId) {
     if (!container) return;
 
     // Check if already built
-    if (container.querySelector('.event-logging-section')) return;
+    if (container.querySelector('#optionsheading')) return;
 
     // Clear existing content
     container.innerHTML = '';
@@ -29,249 +29,139 @@ function buildOptionsUI(containerId) {
     }
 
     // Defaults button
-    const defaultsDiv = document.createElement('div');
     const defaultsBtn = document.createElement('button');
     defaultsBtn.id = 'defaults';
+    defaultsBtn.type = 'button';
     defaultsBtn.textContent = 'Set To Defaults';
-    defaultsDiv.appendChild(defaultsBtn);
-    container.appendChild(defaultsDiv);
 
-    const domainHeading = document.createElement('h2');
-    domainHeading.textContent = 'Observed Domains';
-    const domainLimit = document.createElement('label');
-    const limitInput = document.createElement('input');
-    limitInput.type = 'checkbox';
-    limitInput.id = 'limit-observed-domains';
-    domainLimit.append(limitInput, ' Limit observation to listed domains');
-    const domainHelp = document.createElement('p');
-    domainHelp.id = 'observed-domains-help';
-    domainHelp.textContent = 'Enter one hostname or hostname fragment per line. eviltester.com also matches testpages.eviltester.com. Third-party requests from a matching tab are still scanned.';
-    const domainLabel = document.createElement('label');
-    const domains = document.createElement('textarea');
-    domains.id = 'observed-domains';
-    domains.rows = 4;
-    domains.spellcheck = false;
-    domains.setAttribute('aria-describedby', domainHelp.id);
-    domainLabel.append('Observed domains', document.createElement('br'), domains);
-    container.append(domainHeading, domainLimit, domainHelp, domainLabel);
+    const appearance = document.createElement('section');
+    appearance.id = 'sidepanel-appearance';
+    appearance.innerHTML = `
+        <h2>Side panel appearance</h2>
+        <div class="control-row">
+            <div class="appearance-setting">
+                <label for="sidepanel-theme">Theme</label>
+                <select id="sidepanel-theme" name="sidepanelTheme">
+                    <option value="system">System</option>
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                </select>
+            </div>
+            <div class="appearance-setting">
+                <label for="sidepanel-text-size">Text size</label>
+                <select id="sidepanel-text-size" name="sidepanelTextSize">
+                    <option value="small">Small</option>
+                    <option value="default">Default</option>
+                    <option value="large">Large</option>
+                    <option value="extra-large">Extra large</option>
+                    <option value="custom">Custom</option>
+                    <option value="tab-zoom">Follow active tab zoom</option>
+                </select>
+            </div>
+        </div>
+        <div id="sidepanel-custom-text-size" hidden>
+            <div class="control-row">
+                <label for="sidepanel-text-scale">Custom size (%)</label>
+                <input id="sidepanel-text-scale" type="number" min="50" max="300" step="any" required aria-describedby="sidepanel-text-scale-help">
+            </div>
+            <p id="sidepanel-text-scale-help">Enter 50% to 300%. At 100%, text uses the default side panel size.</p>
+        </div>`;
+    appearance.addEventListener('input', updateSidepanelAppearance);
+    container.append(appearance);
 
-    // Screenshots Configuration
-    const h2Screenshots = document.createElement('h2');
-    h2Screenshots.textContent = 'Screenshots Configuration';
-    container.appendChild(h2Screenshots);
-    const pScreenshots = document.createElement('p');
-    pScreenshots.textContent = 'Take screenshots based on various events:';
-    container.appendChild(pScreenshots);
+    addOptionsGroup(container, 'Observation scope', `
+        <label><input type="checkbox" id="limit-observed-domains"> Limit observation to listed domains</label>
+        <p id="observed-domains-help">Enter one hostname or hostname fragment per line. eviltester.com also matches testpages.eviltester.com. Third-party requests from a matching tab are still scanned.</p>
+        <label for="observed-domains">Observed domains</label>
+        <textarea id="observed-domains" rows="4" spellcheck="false" aria-describedby="observed-domains-help"></textarea>
+    `);
 
-    // Checkboxes for screenshots
-    const screenshotCheckboxes = [
-        {id: 'onscroll', label: 'On Scroll'},
-        {id: 'onresize', label: 'On Resize'},
-        {id: 'ondoubleclick', label: 'Screenshot On Double click'}
-    ];
-    screenshotCheckboxes.forEach(cb => {
-        const label = document.createElement('label');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.id = cb.id;
-        label.appendChild(input);
-        label.appendChild(document.createTextNode(' ' + cb.label));
-        container.appendChild(label);
-        container.appendChild(document.createElement('br'));
-    });
+    addOptionsGroup(container, 'Screenshots and page snapshots', `
+        <h3>Screenshots</h3>
+        <label><input type="checkbox" id="onscroll"> On scroll</label>
+        <label><input type="checkbox" id="onresize"> On resize</label>
+        <label><input type="checkbox" id="ondoubleclick"> On double-click</label>
+        <label class="options-field">Scroll timeout (ms) <input type="number" id="scrolling_timeout"></label>
+        <label class="options-field">Resize timeout (ms) <input type="number" id="resize_timeout"></label>
+        <h3>Screenshots and MHTML snapshots</h3>
+        <label><input type="checkbox" id="onpageload"> On page load</label>
+        <label><input type="checkbox" id="onpageupdated"> On page update</label>
+    `);
 
-    // Screenshots and Snapshot Logging sub-section
-    const h3Screenshots = document.createElement('h3');
-    h3Screenshots.textContent = 'Screenshots and Snapshot Logging';
-    container.appendChild(h3Screenshots);
-    const pSnapshotLogging = document.createElement('p');
-    pSnapshotLogging.textContent = 'Take screenshots and save MHTML snapshots on page events:';
-    container.appendChild(pSnapshotLogging);
+    const reviews = addOptionsGroup(container, 'Reviews on page load', `
+        <label><input type="checkbox" id="onpageloaddetecthtmlcomments"> Detect HTML comments</label>
+        <label><input type="checkbox" id="onpageloadaccessibilityreview"> Run accessibility review</label>
+        <label><input type="checkbox" id="onreportbrokenlinks"> Check broken links</label>
+        <label><input type="checkbox" id="onreportbrokenimages"> Check broken images</label>
+        <h3>Link and image check timing</h3>
+        <label class="options-field">Link fetch timeout (ms) <input type="number" id="report_broken_links_timeout"></label>
+        <label class="options-field">Link check delay (ms) <input type="number" id="report_broken_links_delay"></label>
+        <label class="options-field">Image fetch timeout (ms) <input type="number" id="report_broken_images_timeout"></label>
+        <label class="options-field">Image check delay (ms) <input type="number" id="report_broken_images_delay"></label>
+    `);
 
-    const snapshotCheckboxes = [
-        {id: 'onpageload', label: 'On Page Load'},
-        {id: 'onpageupdated', label: 'On Page Updated'}
-    ];
+    const monitors = addOptionsGroup(container, 'Live monitors', `
+        <label><input type="checkbox" id="auto-console-logging"> Console logging</label>
+        <label><input type="checkbox" id="auto-traffic-monitoring"> Traffic monitoring</label>
+        <label><input type="checkbox" id="auto-network-errors"> Network errors</label>
+    `);
+    for (const [group, id, name, label, notesLabel, reportLabel] of [
+        [reviews, 'onpageloaddetecthtmlcomments', 'html-comments-output', 'HTML comment output', 'Log comments as AutoNotes', 'Log as HTML Comments Report'],
+        [reviews, 'onpageloadaccessibilityreview', 'accessibility-output', 'Accessibility review output', 'Log accessibility findings as AutoNotes', 'Log as Accessibility Report'],
+        [reviews, 'onreportbrokenlinks', 'broken-links-output', 'Broken links output', 'Log broken links as AutoNotes', 'Log as Broken Links Report'],
+        [reviews, 'onreportbrokenimages', 'broken-images-output', 'Broken images output', 'Log broken images as AutoNotes', 'Log as Broken Images Report'],
+        [monitors, 'auto-network-errors', 'network-errors-output', 'Network Errors output', 'Log network errors as AutoNotes', 'Log as Network Errors Report']
+    ]) {
+        const input = group.querySelector('#' + id);
+        input.parentElement.after(reviewOutputChoices(input, name, label, notesLabel, reportLabel));
+    }
+    buildNetworkIgnoreOptions(monitors);
+    buildSavedTrafficRulesUI(monitors);
 
-    snapshotCheckboxes.forEach(cb => {
-        const label = document.createElement('label');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.id = cb.id;
-        label.appendChild(input);
-        label.appendChild(document.createTextNode(' ' + cb.label));
-        container.appendChild(label);
-        container.appendChild(document.createElement('br'));
-    });
+    addOptionsGroup(container, 'Page event logging', `
+        <label><input type="checkbox" id="onpostformsubmit"> Log POST form contents to a file</label>
+        <label><input type="checkbox" id="onpagemutation"> Log page mutations</label>
+        <label><input type="checkbox" id="oninputchanges"> Log input changes</label>
+        <label><input type="checkbox" id="onclickevents"> Log click events</label>
+    `);
 
-    // Event Logging section
-    const h2EventLogging = document.createElement('h2');
-    h2EventLogging.textContent = 'Event Logging';
-    h2EventLogging.className = 'event-logging-section';
-    container.appendChild(h2EventLogging);
-    const pEventLogging = document.createElement('p');
-    pEventLogging.textContent = 'Log specific events without taking screenshots or saving MHTML:';
-    container.appendChild(pEventLogging);
+    addOptionsGroup(container, 'Downloads', `
+        <label class="options-field">Folder in Downloads <input type="text" id="filepath"></label>
+        <label class="options-field">File prefix <input type="text" id="fileprefix"></label>
+        <label class="options-field">Session name <input type="text" id="sessionname"></label>
+        <label class="options-field">Folder structure
+            <select id="folderStructure">
+                <option value="nested">Nested folders (2025/12/28/session)</option>
+                <option value="flat">Flat folder (2025-12-28-session)</option>
+            </select>
+        </label>
+    `);
 
-    const eventLoggingCheckboxes = [
-        {id: 'onpostformsubmit', label: 'Log POST form contents to a file'},
-        {id: 'onpageloaddetecthtmlcomments', label: 'On Page Load - Detect HTML Comments'},
-        {id: 'onpageloadaccessibilityreview', label: 'On Page Load - Run Accessibility Review'},
-        {id: 'auto-console-logging', label: 'Console Logging'},
-        {id: 'auto-traffic-monitoring', label: 'Traffic Monitoring'},
-        {id: 'auto-network-errors', label: 'Network Errors'},
-        {id: 'onreportbrokenlinks', label: 'On Page Load - Report Broken Links'},
-        {id: 'onreportbrokenimages', label: 'On Page Load - Report Broken Images'},
-        {id: 'onpagemutation', label: 'On Page Mutation'},
-        {id: 'oninputchanges', label: 'Log Input Changes'},
-        {id: 'onclickevents', label: 'Log Click Events'}
-    ];
-    eventLoggingCheckboxes.forEach(cb => {
-        const label = document.createElement('label');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.id = cb.id;
-        label.appendChild(input);
-        label.appendChild(document.createTextNode(' ' + cb.label));
-        container.appendChild(label);
-        container.appendChild(document.createElement('br'));
-        if (cb.id === 'onpageloaddetecthtmlcomments') {
-            container.appendChild(reviewOutputChoices(input, 'html-comments-output', 'HTML comment output',
-                'Log comments as AutoNotes', 'Log as HTML Comments Report'));
-        }
-        if (cb.id === 'onpageloadaccessibilityreview') {
-            container.appendChild(reviewOutputChoices(input, 'accessibility-output', 'Accessibility review output',
-                'Log accessibility findings as AutoNotes', 'Log as Accessibility Report'));
-        }
-        if (cb.id === 'auto-network-errors') {
-            container.appendChild(reviewOutputChoices(input, 'network-errors-output', 'Network Errors output',
-                'Log network errors as AutoNotes', 'Log as Network Errors Report'));
-        }
-        if (cb.id === 'onreportbrokenlinks') {
-            container.appendChild(reviewOutputChoices(input, 'broken-links-output', 'Broken links output',
-                'Log broken links as AutoNotes', 'Log as Broken Links Report'));
-        }
-        if (cb.id === 'onreportbrokenimages') {
-            container.appendChild(reviewOutputChoices(input, 'broken-images-output', 'Broken images output',
-                'Log broken images as AutoNotes', 'Log as Broken Images Report'));
-        }
-    });
-
-    buildNetworkIgnoreOptions(container);
-
-    // Output Configuration
-    const h2Output = document.createElement('h2');
-    h2Output.textContent = 'Output Configuration';
-    container.appendChild(h2Output);
-    container.appendChild(document.createElement('br'));
-
-    const filepathLabel = document.createElement('label');
-    const filepathInput = document.createElement('input');
-    filepathInput.type = 'text';
-    filepathInput.id = 'filepath';
-    filepathLabel.appendChild(filepathInput);
-    filepathLabel.appendChild(document.createTextNode(' FilePath in Downloads:'));
-    container.appendChild(filepathLabel);
-    container.appendChild(document.createElement('br'));
-
-    const fileprefixLabel = document.createElement('label');
-    const fileprefixInput = document.createElement('input');
-    fileprefixInput.type = 'text';
-    fileprefixInput.id = 'fileprefix';
-    fileprefixLabel.appendChild(fileprefixInput);
-    fileprefixLabel.appendChild(document.createTextNode(' File Prefix:'));
-    container.appendChild(fileprefixLabel);
-    container.appendChild(document.createElement('br'));
-
-    const sessionNameLabel = document.createElement('label');
-    const sessionNameInput = document.createElement('input');
-    sessionNameInput.type = 'text';
-    sessionNameInput.id = 'sessionname';
-    sessionNameLabel.appendChild(sessionNameInput);
-    sessionNameLabel.appendChild(document.createTextNode(' Session Name:'));
-    container.appendChild(sessionNameLabel);
-    container.appendChild(document.createElement('br'));
-
-    const folderStructureLabel = document.createElement('label');
-    const folderStructureSelect = document.createElement('select');
-    folderStructureSelect.id = 'folderStructure';
-    folderStructureSelect.appendChild(new Option('Nested folders (2025/12/28/session)', 'nested'));
-    folderStructureSelect.appendChild(new Option('Flat folder (2025-12-28-session)', 'flat'));
-    folderStructureLabel.appendChild(folderStructureSelect);
-    folderStructureLabel.appendChild(document.createTextNode(' Folder Structure:'));
-    container.appendChild(folderStructureLabel);
-    container.appendChild(document.createElement('br'));
-
-    // Timing Configuration
-    const h2Timing = document.createElement('h2');
-    h2Timing.textContent = 'Timing Configuration';
-    container.appendChild(h2Timing);
-
-    const scrollingLabel = document.createElement('label');
-    const scrollingInput = document.createElement('input');
-    scrollingInput.type = 'number';
-    scrollingInput.id = 'scrolling_timeout';
-    scrollingLabel.appendChild(scrollingInput);
-    scrollingLabel.appendChild(document.createTextNode(' Scrolling Timeout Milliseconds:'));
-    container.appendChild(scrollingLabel);
-    container.appendChild(document.createElement('br'));
-
-    const resizeLabel = document.createElement('label');
-    const resizeInput = document.createElement('input');
-    resizeInput.type = 'number';
-    resizeInput.id = 'resize_timeout';
-    resizeLabel.appendChild(resizeInput);
-    resizeLabel.appendChild(document.createTextNode(' Resize Timeout Milliseconds:'));
-    container.appendChild(resizeLabel);
-    container.appendChild(document.createElement('br'));
-
-    const brokenLinksTimeoutLabel = document.createElement('label');
-    const brokenLinksTimeoutInput = document.createElement('input');
-    brokenLinksTimeoutInput.type = 'number';
-    brokenLinksTimeoutInput.id = 'report_broken_links_timeout';
-    brokenLinksTimeoutLabel.appendChild(brokenLinksTimeoutInput);
-    brokenLinksTimeoutLabel.appendChild(document.createTextNode(' Broken Links Fetch Timeout Milliseconds:'));
-    container.appendChild(brokenLinksTimeoutLabel);
-    container.appendChild(document.createElement('br'));
-
-    const brokenLinksDelayLabel = document.createElement('label');
-    const brokenLinksDelayInput = document.createElement('input');
-    brokenLinksDelayInput.type = 'number';
-    brokenLinksDelayInput.id = 'report_broken_links_delay';
-    brokenLinksDelayLabel.appendChild(brokenLinksDelayInput);
-    brokenLinksDelayLabel.appendChild(document.createTextNode(' Broken Links Check Delay Milliseconds:'));
-    container.appendChild(brokenLinksDelayLabel);
-    container.appendChild(document.createElement('br'));
-
-    const brokenImagesTimeoutLabel = document.createElement('label');
-    const brokenImagesTimeoutInput = document.createElement('input');
-    brokenImagesTimeoutInput.type = 'number';
-    brokenImagesTimeoutInput.id = 'report_broken_images_timeout';
-    brokenImagesTimeoutLabel.appendChild(brokenImagesTimeoutInput);
-    brokenImagesTimeoutLabel.appendChild(document.createTextNode(' Broken Images Fetch Timeout Milliseconds:'));
-    container.appendChild(brokenImagesTimeoutLabel);
-    container.appendChild(document.createElement('br'));
-
-    const brokenImagesDelayLabel = document.createElement('label');
-    const brokenImagesDelayInput = document.createElement('input');
-    brokenImagesDelayInput.type = 'number';
-    brokenImagesDelayInput.id = 'report_broken_images_delay';
-    brokenImagesDelayLabel.appendChild(brokenImagesDelayInput);
-    brokenImagesDelayLabel.appendChild(document.createTextNode(' Broken Images Check Delay Milliseconds:'));
-    container.appendChild(brokenImagesDelayLabel);
-    container.appendChild(document.createElement('br'));
-
+    const footer = document.createElement('div');
+    footer.className = 'options-footer control-row';
     if (!saveOnLeave) {
-        const h2Save = document.createElement('h2');
-        h2Save.textContent = 'Remember to save changes';
         const saveBtn = document.createElement('button');
         saveBtn.id = 'save';
         saveBtn.type = 'button';
         saveBtn.textContent = 'Save';
         saveBtn.addEventListener('click', () => saveOptions());
-        container.append(h2Save, statusDiv, saveBtn);
+        footer.append(statusDiv, saveBtn);
     }
-    buildSavedTrafficRulesUI(container);
+    footer.append(defaultsBtn);
+    container.append(footer);
+}
+
+function addOptionsGroup(container, label, markup) {
+    const group = document.createElement('details');
+    group.className = 'options-group';
+    const heading = document.createElement('summary');
+    heading.textContent = label;
+    const content = document.createElement('div');
+    content.className = 'options-group-content';
+    content.innerHTML = markup;
+    group.append(heading, content);
+    container.append(group);
+    return content;
 }
 
 function reviewOutputChoices(enable, name, label, notesLabel, reportLabel) {
@@ -301,7 +191,7 @@ function showReviewOutput(name, output, enabled) {
 }
 
 function buildNetworkIgnoreOptions(container) {
-    const heading = document.createElement('h2');
+    const heading = document.createElement('h3');
     heading.textContent = 'URL Ignore Lists';
     const description = document.createElement('p');
     description.id = 'url-ignore-instructions';
@@ -329,7 +219,7 @@ function buildNetworkIgnoreOptions(container) {
 function buildSavedTrafficRulesUI(container) {
     const section = document.createElement('section');
     section.innerHTML = `
-        <h2>Saved Traffic Rules</h2>
+        <h3>Saved Traffic Rules</h3>
         <p>These rules are available the next time you start Traffic Monitor.</p>
         <form>
             <label for="saved-traffic-rule-input">New rules (one per line)</label>
@@ -420,8 +310,27 @@ let options = getDefaultOptions();
 let optionsFormBaseline;
 let optionsStatusTimer;
 
+function updateSidepanelAppearance() {
+    const size = document.getElementById('sidepanel-text-size').value;
+    const scale = document.getElementById('sidepanel-text-scale');
+    document.getElementById('sidepanel-custom-text-size').hidden = size !== 'custom';
+    if (!document.getElementById('options-container').hasAttribute('data-save-on-leave')) return;
+
+    const root = document.documentElement;
+    const sizeChanged = root.dataset.sidepanelTextSize !== size;
+    root.dataset.sidepanelTheme = document.getElementById('sidepanel-theme').value;
+    root.dataset.sidepanelTextSize = size;
+    if (scale.validity.valid) root.style.setProperty('--sidepanel-text-scale', scale.valueAsNumber / 100);
+    if (sizeChanged) void refreshPanelTextZoom();
+}
+
 function readOptionsForm() {
     const newOptions = new Options();
+    for (const select of document.querySelectorAll('#sidepanel-appearance select')) {
+        newOptions[select.name] = select.value;
+    }
+    const scale = document.getElementById('sidepanel-text-scale');
+    newOptions.sidepanelTextScale = scale.validity.valid ? scale.valueAsNumber : null;
     newOptions.limitObservedDomains = document.getElementById('limit-observed-domains').checked;
     newOptions.observedDomains = observedDomainPatterns(document.getElementById('observed-domains').value).join('\n');
     newOptions.setOnResizeEvent(document.getElementById('onresize').checked);
@@ -485,13 +394,23 @@ async function saveOptions(edits = editedOptions()) {
     const status = document.getElementById('status');
     const focused = document.activeElement;
     clearTimeout(optionsStatusTimer);
+    if (edits.sidepanelTextScale === null) {
+        if (document.getElementById('sidepanel-text-size').value === 'custom') {
+            status.textContent = 'Enter a custom text size from 50% to 300%.';
+            document.getElementById('sidepanel-text-scale').focus();
+            return false;
+        }
+        delete edits.sidepanelTextScale;
+    }
     for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
         if (!Object.hasOwn(edits, option)) continue;
         try {
             compileIgnoredUrls(edits[option]);
         } catch (error) {
             status.textContent = `${networkMonitorLabels[kind]} ignored URLs. ${error.message}`;
-            document.getElementById(`saved-${kind}-ignored-urls`).focus();
+            const input = document.getElementById(`saved-${kind}-ignored-urls`);
+            input.closest('details').open = true;
+            input.focus();
             return false;
         }
     }
@@ -528,6 +447,15 @@ function showStoredOptions(stored, savedLocally = false) {
 
 function displayObservatronOptionsOnGUI(options){
   //console.log(options);
+
+    for (const select of document.querySelectorAll('#sidepanel-appearance select')) {
+        select.value = options[select.name];
+        if (!select.value) select.value = getDefaultOptions()[select.name];
+    }
+    const scale = document.getElementById('sidepanel-text-scale');
+    scale.value = options.sidepanelTextScale;
+    if (!scale.validity.valid) scale.value = getDefaultOptions().sidepanelTextScale;
+    updateSidepanelAppearance();
 
    document.getElementById('limit-observed-domains').checked = options.limitObservedDomains;
    document.getElementById('observed-domains').value = options.observedDomains;
