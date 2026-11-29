@@ -5,8 +5,27 @@ import { describe, it, expect } from 'vitest'
 import {
     zeropadDigits,
     sanitizeSessionName,
-    getFileName
+    getFileName,
+    nextSessionName
 } from '../../chrome/javascript/filenames.js'
+
+describe('managed session filenames', () => {
+    it('uses the start time and numbers same-day collisions within the session name limit', () => {
+        const start = new Date(2026, 10, 29, 14, 30, 52)
+        expect(nextSessionName('', start, [])).toBe('session-14-30-52')
+        expect(nextSessionName('Checkout', start, [
+            {name: 'checkout-14-30-52', startDate: '2026-11-29'}
+        ])).toBe('checkout-14-30-52-2')
+        expect(nextSessionName('Long checkout label', start, [])).toBe('long-checko-14-30-52')
+    })
+
+    it('uses the session start date for the folder in either layout', () => {
+        expect(getFileName('observatron/', 'obs_', 'note', 'json', 'checkout-14-30-52', 'flat', '2026-11-29'))
+            .toMatch(/^observatron\/2026-11-29-checkout-14-30-52\/obs_/)
+        expect(getFileName('observatron/', 'obs_', 'note', 'json', 'checkout-14-30-52', 'nested', '2026-11-29'))
+            .toMatch(/^observatron\/2026\/11\/29\/checkout-14-30-52\/obs_/)
+    })
+})
 
 describe('filenames.js - zeropadDigits', () => {
     // Pattern: Test one behavior per test

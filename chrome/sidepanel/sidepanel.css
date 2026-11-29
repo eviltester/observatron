@@ -167,6 +167,7 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 #sessionEdit { margin-top: 5px; padding: 6px 8px; border-inline-start: 1px solid var(--line); }
 #sessionEdit label, #note-screenshot-source-setting > span { display: block; }
 #sessionEdit > div, #sessionHistorySetting { margin-bottom: 6px; }
+#sessionCharterSetting input { display: block; width: 100%; margin-bottom: 6px; }
 #element-note-caption { font-weight: 600; }
 .panel-action-wrapper { display: inline-block; vertical-align: top; max-inline-size: 100%; }
 .tool-group { min-inline-size: 0; margin: 5px 0 10px; padding: 3px 0 5px; border: 0; border-bottom: 1px solid var(--line); }
@@ -263,6 +264,7 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 #noteText { min-block-size: 90px; margin-bottom: 6px; }
 #note-editor { border: 1px solid var(--line); padding: 8px; }
 #note-format { color: var(--muted); font-size: .925rem; }
+.note-urls { margin-block: 4px; color: var(--muted); font-size: .925rem; overflow-wrap: anywhere; }
 .note-attachment-options { margin-block-start: 6px; }
 .note-attachment-options > label { display: block; }
 #note-editor label { line-height: 1.7; }

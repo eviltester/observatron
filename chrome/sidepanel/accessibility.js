@@ -110,7 +110,8 @@ function showAccessibilityCount(count, reportId) {
     accessibilityCount.style.color = monitorTabs.setCount('accessibility-review', count, reportId);
 }
 
-function showAccessibilityResults({url, violations, needsReview}, scan) {
+function showAccessibilityResults(report, scan) {
+    const {url, violations, needsReview} = report;
     const count = violations.length;
     showAccessibilityCount(count, scan.id);
     const findings = count === 0 ? 'No automated issues found' : `${count} ${count === 1 ? 'issue' : 'issues'} found`;
@@ -118,7 +119,7 @@ function showAccessibilityResults({url, violations, needsReview}, scan) {
     const review = reviewCount ? ` ${reviewCount} additional ${reviewCount === 1 ? 'rule needs' : 'rules need'} manual review.` : '';
     accessibilityStatus.textContent = `${findings} in the main document.${review} ${url}`;
 
-    renderAccessibilityRuleGroups(accessibilityFindings, {url, violations, needsReview}, scan);
+    renderAccessibilityRuleGroups(accessibilityFindings, report, scan);
 }
 
 function showResponsiveAccessibilityResults({url, id, viewports}) {
@@ -140,10 +141,11 @@ function showResponsiveAccessibilityResults({url, id, viewports}) {
     accessibilityFindings.append(viewportPicker, results);
 
     function showViewport() {
-        const {width, violations, needsReview} = viewports[select.selectedIndex];
+        const selected = viewports[select.selectedIndex];
+        const {width, violations, needsReview} = selected;
         results.replaceChildren();
         if (violations.length || needsReview.length) {
-            renderAccessibilityRuleGroups(results, {url, violations, needsReview}, undefined, width);
+            renderAccessibilityRuleGroups(results, {...selected, url, viewport: selected.viewport ?? {width}});
         } else {
             const empty = document.createElement('p');
             empty.setAttribute('role', 'status');
@@ -157,7 +159,7 @@ function showResponsiveAccessibilityResults({url, id, viewports}) {
     showViewport();
 }
 
-function renderAccessibilityRuleGroups(container, {url, violations, needsReview}, scan, width) {
+function renderAccessibilityRuleGroups(container, {url, violations, needsReview, width, viewport, zoom, observedAt}, scan) {
     if (!violations.length && !needsReview.length) return;
 
     const controls = document.createElement('div');
@@ -195,14 +197,15 @@ function renderAccessibilityRuleGroups(container, {url, violations, needsReview}
         table.setAttribute('aria-label', `Axe rules · ${group.label}`);
         rows.replaceChildren();
         for (const result of group.findings) {
-            renderAccessibilityFinding(rows, url, result, scan, group.manualReview, width, group.findings.length === 1);
+            const context = {url, scan, width, viewport, zoom, observedAt, manualReview: group.manualReview};
+            renderAccessibilityFinding(rows, result, context, group.findings.length === 1);
         }
     }
     container.append(controls, table);
     showGroup(violations.length ? groups[0] : groups[1]);
 }
 
-function renderAccessibilityFinding(rows, url, result, scan, manualReview, width, open) {
+function renderAccessibilityFinding(rows, result, context, open) {
     const {help, impact, elements} = result;
     const row = rows.insertRow();
     row.className = 'axe-rule-row';
@@ -227,15 +230,16 @@ function renderAccessibilityFinding(rows, url, result, scan, manualReview, width
         toggle.setAttribute('aria-expanded', String(expanded));
         evidence.hidden = !expanded;
         if (expanded && !cell.firstChild) {
-            cell.append(renderAccessibilityEvidence(url, result, scan, manualReview, width));
+            cell.append(renderAccessibilityEvidence(result, context));
         }
     }
     toggle.addEventListener('click', () => setExpanded(evidence.hidden));
     setExpanded(open);
 }
 
-function renderAccessibilityEvidence(url, result, scan, manualReview, width) {
+function renderAccessibilityEvidence(result, context) {
     const {id, helpUrl, elements} = result;
+    const {url, scan} = context;
     const finding = document.createElement('div');
     finding.className = 'axe-evidence';
 
@@ -255,7 +259,7 @@ function renderAccessibilityEvidence(url, result, scan, manualReview, width) {
     const addButton = document.createElement('button');
     addButton.type = 'button';
     addButton.textContent = 'Add to Note Draft';
-    const addToNote = elements => addAccessibilityFindingToNote(url, result, elements, scan, manualReview, width);
+    const addToNote = elements => addAccessibilityFindingToNote(result, elements, context);
     addButton.addEventListener('click', () => addToNote(elements));
 
     const elementList = document.createElement('ul');
@@ -366,7 +370,7 @@ async function highlightAccessibilityElement(scan, index, status) {
     }
 }
 
-function addAccessibilityFindingToNote(url, {id, help, impact}, elements, scan, manualReview, width) {
+function addAccessibilityFindingToNote({id, help, impact}, elements, {url, scan, manualReview, width, viewport, zoom, observedAt}) {
     const locators = elements.map(element => formatNoteLocator(accessibilityNoteLocator(url, element)));
     const finding = [
         `${manualReview ? 'Accessibility — needs manual review' : 'Accessibility'}: ${help}`,
@@ -380,5 +384,5 @@ function addAccessibilityFindingToNote(url, {id, help, impact}, elements, scan, 
     const locatorFindings = scan ? Object.fromEntries(elements.map(({index}, position) => [
         locators[position], {scanId: scan.id, documentId: scan.target.documentIds[0], index}
     ])) : undefined;
-    appendToMonitorNoteDraft(finding, locatorFindings);
+    appendToMonitorNoteDraft(finding, {pageUrl: url, locatorFindings, findingSource: 'axe', observedAt, viewport, zoom});
 }

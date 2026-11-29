@@ -327,7 +327,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         if (session.networkErrors) handleNetworkError(session, method, params, key);
     } else if (session.consoleSince !== undefined && params?.timestamp >= session.consoleSince) {
         const item = consoleCaptureResult(method, params);
-        if (item && !item.location.startsWith(chrome.runtime.getURL(''))) addCaptureResults(session, 'console', [item]);
+        if (item && !item.location.startsWith(chrome.runtime.getURL(''))) {
+            addCaptureResults(session, 'console', [{...item, pageUrl: session.pageUrl}]);
+        }
     }
 });
 
@@ -342,7 +344,7 @@ function handleNetworkCapture(session, source, method, params, key) {
         run.requests.delete(key);
         const entry = params.request;
         if (!/^https?:\/\//i.test(entry.url) || shouldIgnoreUrl(run, entry.url)) return;
-        run.requests.set(key, {url: entry.url, method: entry.method,
+        run.requests.set(key, {url: entry.url, method: entry.method, pageUrl: session.pageUrl || params.documentURL,
             contentType: captureContentType(entry.headers),
             postData: entry.postData === undefined && entry.hasPostData
                 ? sendCaptureCommand(source, 'Network.getRequestPostData', {requestId: params.requestId})
@@ -367,7 +369,7 @@ function handleNetworkError(session, method, params, key) {
         requests.delete(key);
         if (/^https?:\/\//i.test(params.request.url) && !shouldIgnoreUrl(run, params.request.url)) {
             requests.set(key, {method: params.request.method, requestUrl: params.request.url,
-                pageUrl: params.documentURL, resourceType: params.type});
+                pageUrl: params.documentURL, topPageUrl: session.pageUrl, resourceType: params.type});
         }
         return;
     }
@@ -388,7 +390,13 @@ function handleNetworkError(session, method, params, key) {
     const item = {...request, resourceType: params.type || request.resourceType, problem, time: new Date().toISOString()};
     const report = session.report['network-errors'];
     if (report.output === 'notes') {
-        void saveNoteFromMessage(`@AutoNote ${formatNetworkError(item)}`).catch(error => {
+        const pageUrl = item.topPageUrl || item.pageUrl;
+        void saveNoteFromMessage(`@AutoNote ${formatNetworkError(item)}`, {
+            pageUrl, resourceUrl: item.requestUrl,
+            metadata: readNoteViewport(session.tabId, pageUrl).then(view => ({
+                ...view, findingSource: 'network-errors', observedAt: item.time
+            }))
+        }).catch(error => {
             report.error = `Could not save a Network Error AutoNote: ${error.message}`;
             addCaptureResults(session, 'network-errors', [item]);
         });
@@ -408,7 +416,7 @@ async function scanCapturedRequest(session, run, source, requestId, request, rea
     if (!current()) return;
     const url = new URL(request.url);
     const traffic = {method: request.method, resource: `${url.origin}${url.pathname}`, requestUrl: request.url,
-        time: new Date().toISOString(), statusCode: request.response?.status};
+        pageUrl: request.pageUrl, time: new Date().toISOString(), statusCode: request.response?.status};
     const body = readResponse ? sendCaptureCommand(source, 'Network.getResponseBody', {requestId}) : undefined;
     const postData = await request.postData;
     if (!current()) return;

@@ -16,7 +16,9 @@ async function scanPageAccessibility(tabId, documentId, retainElements = true) {
             // Manual and page-load reviews can reach the same document at once.
             const previous = globalThis.observatronAccessibilityPending || Promise.resolve();
             const pending = previous.catch(() => {}).then(async () => {
+                const viewport = {width: window.innerWidth, height: window.innerHeight};
                 const {url, violations, incomplete} = await globalThis.axe.run({iframes: false, elementRef: keepElements});
+                const observedAt = new Date().toISOString();
                 const elements = [];
                 const mapFindings = findings => findings.map(({id, help, helpUrl, impact, nodes}) => ({
                     id,
@@ -40,7 +42,7 @@ async function scanPageAccessibility(tabId, documentId, retainElements = true) {
                     globalThis.observatronAccessibilityScan?.highlight?.cancel();
                     globalThis.observatronAccessibilityScan = {id: scanId, elements};
                 }
-                return {url, needsReview, violations: failed};
+                return {url, needsReview, violations: failed, viewport, observedAt};
             });
             globalThis.observatronAccessibilityPending = pending;
             try {
@@ -50,7 +52,8 @@ async function scanPageAccessibility(tabId, documentId, retainElements = true) {
             }
         }
     });
-    return {...result, scan};
+    const zoom = await readTabZoom(tabId);
+    return {...result, scan, ...(zoom && {zoom})};
 }
 
 function accessibilityNoteLocator(url, {selectors, selector}) {
@@ -78,9 +81,9 @@ async function scanResponsiveAccessibility(tabId, pageUrl) {
                 });
                 const [{result: actualWidth}] = await chrome.scripting.executeScript({target, func: waitForViewportLayout});
                 if (actualWidth !== width) throw new Error(`Chrome applied a ${actualWidth}px viewport instead of ${width}px.`);
-                const {url, violations, needsReview} = await scanPageAccessibility(tabId, documentId, false);
+                const {url, violations, needsReview, observedAt, viewport, zoom} = await scanPageAccessibility(tabId, documentId, false);
                 if (url !== pageUrl) throw new Error('The target page changed. Run the check again.');
-                viewports.push({width, violations, needsReview});
+                viewports.push({width, violations, needsReview, observedAt, viewport, zoom});
             }
             report = {url: pageUrl, id: crypto.randomUUID(), viewports};
         } finally {

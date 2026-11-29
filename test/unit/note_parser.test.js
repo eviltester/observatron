@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 // Import function from extracted module
-import { formatNoteLocator, getSpecialNoteTypeFromString, readNoteLocators } from '../../chrome/javascript/note_parser.js'
+import { formatNoteLocator, getSpecialNoteTypeFromString, readNoteLocators, storedNotePageUrl } from '../../chrome/javascript/note_parser.js'
 
 describe('note_parser.js - getSpecialNoteTypeFromString', () => {
     // Pattern: Import actual application code, not copy/paste
@@ -118,4 +118,13 @@ describe('note locators', () => {
 
         expect(readNoteLocators(note)).toEqual([{pageUrl: 'https://example.test/', selectors: ['#save']}])
     })
+})
+
+it('uses a saved page URL and recovers only unambiguous legacy URLs', () => {
+    const pageUrl = 'https://example.test/checkout?step=2#line'
+    expect(storedNotePageUrl({pageUrl, text: 'Page: https://other.test/'})).toBe(pageUrl)
+    expect(storedNotePageUrl({text: `Result\nPage: ${pageUrl}`, locators: [{pageUrl}]})).toBe(pageUrl)
+    expect(storedNotePageUrl({text: `Page: ${pageUrl}\nPage: https://other.test/`})).toBeNull()
+    expect(storedNotePageUrl({pageUrl: null, text: `Page: ${pageUrl}`})).toBeNull()
+    expect(storedNotePageUrl({pageUrl: 'javascript:invalid'})).toBeNull()
 })

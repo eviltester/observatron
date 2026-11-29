@@ -53,7 +53,8 @@ const showPanelView = (() => {
     return id => selectPanelTab(document.getElementById(id));
 })();
 
-function appendToNoteDraft(text) {
+function appendToNoteDraft(text, pageUrl) {
+    if (!noteContext.pageUrl && pageUrl) setNoteContext({...noteContext, pageUrl}, shownPanelTab?.id);
     setNoteEditorOpen(true);
     noteDraft.value = noteDraft.value ? `${noteDraft.value}\n\n${text}` : text;
     updateNoteLocatorScreenshots();
@@ -581,7 +582,7 @@ targetPageCopy.addEventListener('click', async () => {
 
 targetPageNote.addEventListener('click', async () => {
     const url = shownPanelTab?.url;
-    if (url && await showPanelView('notes-tab')) appendToNoteDraft(url);
+    if (url && await showPanelView('notes-tab')) appendToNoteDraft(url, url);
 });
 
 async function requirePanelTab() {
@@ -668,6 +669,7 @@ const noteScreenshotSource = document.getElementById('note-screenshot-source');
 const noteScreenshotSourceSetting = document.getElementById('note-screenshot-source-setting');
 const noteEditor = document.getElementById('note-editor');
 const noteDraft = document.getElementById('noteText');
+const noteDraftUrls = document.getElementById('note-draft-urls');
 const newNoteButton = document.getElementById('new-note');
 const noteLocatorScreenshots = document.getElementById('note-locator-screenshots');
 const includeNoteLocatorScreenshots = document.getElementById('withLocatorScreenshots');
@@ -676,6 +678,7 @@ const noteRegionList = document.getElementById('note-region-attachments');
 const noteRecordingList = document.getElementById('note-recording-attachments');
 const monitorNoteFeedback = warningForAction(document.getElementById('monitor-notes-heading'));
 let monitorDraft;
+let noteContext = {pageUrl: null};
 let noteRegions = [];
 let noteRecordings = [];
 
@@ -689,11 +692,45 @@ function setNoteEditorOpen(open) {
     }
 }
 
-newNoteButton.addEventListener('click', () => {
+function openNewNote(context, tabId) {
+    setNoteContext(context, tabId);
     setNoteEditorOpen(true);
     warningForAction(saveNoteButton).clearWarning();
     noteDraft.focus();
-});
+}
+
+newNoteButton.addEventListener('click', () => openNewNote({pageUrl: shownPanelTab?.url}, shownPanelTab?.id));
+
+function setNoteContext(context = {}, tabId) {
+    const {pageUrl, resourceUrl, measurement} = context;
+    const metadata = noteMetadata(context);
+    noteContext = {pageUrl: noteUrl(pageUrl), resourceUrl: noteUrl(resourceUrl), ...metadata, measurement};
+    if (!measurement && tabId !== undefined && (!metadata.viewport || !metadata.zoom)) {
+        noteContext.measurement = readNoteViewport(tabId, noteContext.pageUrl);
+    }
+    renderNoteUrls(noteDraftUrls, noteContext);
+}
+
+function renderNoteUrls(container, {pageUrl, resourceUrl}) {
+    container.replaceChildren();
+    for (const [label, url] of [['Page', pageUrl], ['Resource', resourceUrl]]) {
+        if (!url) continue;
+        const row = document.createElement('div');
+        row.append(label + ': ');
+        if (/^https?:\/\//i.test(url)) {
+            const link = document.createElement('a');
+            link.href = url;
+            link.textContent = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            row.append(link);
+        } else {
+            row.append(url);
+        }
+        container.append(row);
+    }
+    container.hidden = !container.childElementCount;
+}
 
 function closeNoteEditor() {
     setNoteEditorOpen(false);
@@ -706,7 +743,10 @@ function updateNoteLocatorScreenshots() {
     noteLocatorScreenshots.hidden = !hasLocators;
 }
 
-noteDraft.addEventListener('input', updateNoteLocatorScreenshots);
+noteDraft.addEventListener('input', () => {
+    if (!monitorDraft && !noteContext.pageUrl) setNoteContext({pageUrl: shownPanelTab?.url}, shownPanelTab?.id);
+    updateNoteLocatorScreenshots();
+});
 
 function renderNoteRegions() {
     noteRegionList.hidden = noteRegions.length === 0;
@@ -739,6 +779,7 @@ async function addNoteRegion(result, tab) {
     const response = await fetch(result.image);
     const url = URL.createObjectURL(await response.blob());
     noteRegions.push({url, pageUrl: tab.url, width: result.width, height: result.height});
+    if (!noteContext.pageUrl) setNoteContext({...noteContext, pageUrl: tab.url}, tab.id);
     renderNoteRegions();
 }
 
@@ -769,24 +810,26 @@ async function addRecordingToNoteDraft(filename, pageUrl) {
     const text = `Region recording\nPage: ${pageUrl}`;
     if (monitorDraft) {
         monitorDraft.text = [monitorDraft.text, text].filter(Boolean).join('\n\n');
+        if (!monitorDraft.context.pageUrl) monitorDraft.context = {...monitorDraft.context, pageUrl: noteUrl(pageUrl)};
         return;
     }
     renderNoteRecordings();
-    appendToNoteDraft(text);
+    appendToNoteDraft(text, pageUrl);
     if (await showPanelView('notes-tab')) noteDraft.focus();
 }
 
-function appendToMonitorNoteDraft(text, locatorFindings) {
+function appendToMonitorNoteDraft(text, {locatorFindings, ...context} = {}) {
     if (monitorDraft || saveNoteButton.disabled || selectingRegion || !panelAllowsPage(shownPanelTab)) return;
     const placeholder = document.createComment('Note editor');
     noteEditor.before(placeholder);
     monitorDraft = {placeholder, tab: shownPanelTab, editorOpen: !noteEditor.hidden,
-        text: noteDraft.value, pageScreenshot: includeNoteScreenshot.checked,
+        text: noteDraft.value, context: noteContext, pageScreenshot: includeNoteScreenshot.checked,
         elementScreenshot: includeNoteElementScreenshot.checked, source: noteScreenshotSource.value, regions: noteRegions,
         locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings};
     monitorNoteFeedback.clearWarning();
     warningForAction(saveNoteButton).clearWarning();
     noteDraft.value = '';
+    setNoteContext(context, shownPanelTab?.id);
     updateNoteLocatorScreenshots();
     includeNoteScreenshot.checked = false;
     includeNoteElementScreenshot.checked = false;
@@ -812,6 +855,7 @@ monitorNoteDialog.addEventListener('close', () => {
     renderNoteRegions();
     renderNoteRecordings();
     noteDraft.value = saved.text;
+    setNoteContext(saved.context);
     updateNoteLocatorScreenshots();
     includeNoteLocatorScreenshots.checked = saved.locatorScreenshots;
     includeNoteScreenshot.checked = saved.pageScreenshot;
@@ -836,6 +880,7 @@ includeNoteElementScreenshot.addEventListener('change', () => {
 registerPanelAction('saveNote', async () => {
     const noteText = noteDraft.value;
     if (!noteText.trim()) return;
+    const context = noteContext;
     const regions = [...noteRegions];
     const recordings = monitorDraft ? [] : [...noteRecordings];
 
@@ -864,10 +909,15 @@ registerPanelAction('saveNote', async () => {
     const captureLocatorScreenshots = Boolean(tab && withLocatorScreenshots);
     const {attachmentErrors} = await sendPanelAction('saveNote', tab, {
         noteText, capturePageScreenshot, element, source: monitorDraft ? 'monitor' : undefined,
+        notePageUrl: context.pageUrl, noteResourceUrl: context.resourceUrl,
+        metadata: noteMetadata({...await context.measurement, ...context}),
         captureLocatorScreenshots, locatorFindings: monitorDraft?.locatorFindings,
         regionAttachments: regions.map(region => region.url), recordings
     });
-    if (noteDraft.value === noteText) noteDraft.value = '';
+    if (noteDraft.value === noteText) {
+        noteDraft.value = '';
+        setNoteContext();
+    }
     updateNoteLocatorScreenshots();
     removeNoteRegions(regions);
     noteRecordings = noteRecordings.filter(filename => !recordings.includes(filename));
@@ -892,6 +942,7 @@ document.getElementById('cancelNote').addEventListener('click', () => {
         monitorNoteDialog.close();
     } else {
         noteDraft.value = '';
+        setNoteContext();
         updateNoteLocatorScreenshots();
         removeNoteRegions(noteRegions);
         noteRecordings = [];
@@ -925,7 +976,7 @@ registerPanelAction('capture-region', async () => {
     if (withNote) {
         await addNoteRegion(result, tab);
         await showPanelView('notes-tab');
-        appendToNoteDraft(`Region screenshot\nPage: ${tab.url}`);
+        appendToNoteDraft(`Region screenshot\nPage: ${tab.url}`, tab.url);
     } else if (!result.warning) {
         status.textContent = 'Region PNG and event JSON saved.';
         status.hidden = false;
@@ -960,7 +1011,7 @@ function addElementToDraft(element) {
     const source = ['Page: ' + element.pageUrl];
     if (element.inFrame) source.push('Frame: ' + element.elementUrl);
     const html = ['```html', element.outerHTML, '```'].join('\n');
-    appendToNoteDraft([source.join('\n'), html, 'CSS Selector: ' + element.selector, element.description].join('\n\n'));
+    appendToNoteDraft([source.join('\n'), html, 'CSS Selector: ' + element.selector, element.description].join('\n\n'), element.pageUrl);
 }
 
 registerPanelAction('addSelectedElement', async () => {
@@ -971,88 +1022,133 @@ registerPanelAction('addActiveElement', async () => {
     addElementToDraft(await activeElementForPanel(await requirePanelTab()));
 });
 
-// Session name functionality
-function loadSessionName() {
-    chrome.storage.local.get(['observatron'], function(result) {
-        const options = result.observatron || getDefaultOptions();
-        updateSessionDisplay(options);
-    });
+const sessionDisplay = document.getElementById('sessionDisplay');
+const sessionForm = document.getElementById('sessionEdit');
+const sessionNameInput = document.getElementById('sidepanelSessionName');
+const sessionCharterInput = document.getElementById('sessionCharter');
+const sessionAppEnvironment = document.getElementById('sessionAppEnvironment');
+const sessionAppBuild = document.getElementById('sessionAppBuild');
+const sessionHistory = document.getElementById('sessionHistory');
+const sessionPreview = document.getElementById('sessionPreview');
+const sessionFilter = document.getElementById('sessionFilter');
+const sessionError = document.getElementById('sessionNameError');
+const saveSessionButton = document.getElementById('saveSessionName');
+let sessionOptions = getDefaultOptions();
+let knownSessions = [];
+let sessionFormMode;
+let sessionPreviewTimer;
+
+function updateSessionDisplay() {
+    const current = knownSessions.at(-1);
+    const {filepath, folderStructure, sessionName} = sessionOptions;
+    document.getElementById('sessionPath').textContent =
+        getSessionFolder(filepath, current?.name ?? sessionName, folderStructure, current?.startDate);
+    const {browser, browserVersion, os, applicationEnvironment, applicationBuild} = current?.environment ?? {};
+    const environment = document.getElementById('sessionEnvironment');
+    renderMetadataLines(environment, [
+        browser && `Browser: ${[browser, browserVersion].filter(Boolean).join(' ')}`,
+        os && `OS: ${os}`,
+        applicationEnvironment && `Application environment: ${applicationEnvironment}`,
+        applicationBuild && `Application build: ${applicationBuild}`
+    ].filter(Boolean));
+    document.getElementById('sessionCharterDisplay').hidden = !current?.charter && environment.hidden;
+    const charter = document.getElementById('sessionCharterText');
+    charter.textContent = current?.charter ?? '';
+    charter.hidden = !current?.charter;
+    sessionFilter.options[1].disabled = !current;
 }
 
-
-
-function updateSessionDisplay(options) {
-    const sessionName = options && options.sessionName ? options.sessionName : '';
-    const sanitizedSession = sanitizeSessionName(sessionName);
-    const folderStructure = options && options.folderStructure ? options.folderStructure : 'nested';
+function previewNewSession() {
     const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
+    const {filepath, folderStructure, sessionName} = sessionOptions;
+    const suggested = nextSessionName(sessionNameInput.value, now, knownSessions, sessionName);
+    sessionPreview.textContent = getSessionFolder(filepath, suggested, folderStructure, localSessionDate(now));
+}
 
-    let sessionPath;
-    if (folderStructure === 'flat') {
-        sessionPath = `${year}-${month}-${day}`;
-        if (sanitizedSession) {
-            sessionPath += `-${sanitizedSession}`;
-        }
-        sessionPath += '/';
-    } else {
-        sessionPath = `observatron/${year}/${month}/${day}/`;
-        if (sanitizedSession) {
-            sessionPath += `${sanitizedSession}/`;
-        }
+function fillSessionEditor(session) {
+    sessionCharterInput.value = session?.charter ?? '';
+    sessionAppEnvironment.value = session?.environment?.applicationEnvironment ?? '';
+    sessionAppBuild.value = session?.environment?.applicationBuild ?? '';
+}
+
+function showSessionForm(mode) {
+    const current = knownSessions.at(-1);
+    const creating = mode === 'new';
+    const editingCharter = mode === 'charter';
+    sessionFormMode = mode;
+    sessionDisplay.hidden = true;
+    sessionForm.hidden = false;
+    sessionForm.setAttribute('aria-label', creating ? 'New Session' : 'Edit Session');
+    sessionError.hidden = true;
+    document.getElementById('sessionNameSetting').hidden = editingCharter;
+    document.getElementById('sessionNameLabel').textContent = creating ? 'Session label (optional)' : 'Session name';
+    document.getElementById('sessionHistorySetting').hidden = !editingCharter || knownSessions.length < 2;
+    document.getElementById('sessionCharterSetting').hidden = !creating && !editingCharter;
+    sessionNameInput.value = creating ? '' : sessionOptions.sessionName;
+    fillSessionEditor(creating || !editingCharter ? undefined : current);
+    sessionPreview.hidden = !creating;
+    saveSessionButton.textContent = creating ? 'Start Session' : 'Save';
+    if (creating) {
+        previewNewSession();
+        sessionPreviewTimer = setInterval(previewNewSession, 1000);
+    } else if (editingCharter) {
+        sessionHistory.replaceChildren(...knownSessions.slice().reverse().map(({id, name, startDate}) =>
+            new Option(`${startDate} · ${name}`, id)));
+        sessionHistory.value = current.id;
     }
-
-    document.getElementById('sessionPath').textContent = sessionPath;
-    document.getElementById('sidepanelSessionName').value = sessionName;
+    (editingCharter ? sessionCharterInput : sessionNameInput).focus();
 }
 
-function showSessionNameError(message) {
-    const errorDiv = document.getElementById('sessionNameError');
-    errorDiv.textContent = message;
-    errorDiv.style.display = 'block';
-    setTimeout(() => {
-        errorDiv.style.display = 'none';
-    }, 2000);
+function closeSessionForm() {
+    clearInterval(sessionPreviewTimer);
+    const trigger = sessionFormMode === 'new' ? 'newSession' : 'editSessionName';
+    sessionFormMode = undefined;
+    sessionForm.hidden = true;
+    sessionDisplay.hidden = false;
+    document.getElementById(trigger).focus();
 }
 
-
-
-document.getElementById('editSessionName').addEventListener('click', function() {
-    document.getElementById('sessionDisplay').style.display = 'none';
-    document.getElementById('sessionEdit').style.display = 'block';
-    document.getElementById('sidepanelSessionName').focus();
+document.getElementById('newSession').addEventListener('click', () => showSessionForm('new'));
+document.getElementById('editSessionName').addEventListener('click', () => showSessionForm(knownSessions.length ? 'charter' : 'legacy'));
+document.getElementById('cancelSessionEdit').addEventListener('click', closeSessionForm);
+sessionHistory.addEventListener('change', () => fillSessionEditor(knownSessions.find(session => session.id === sessionHistory.value)));
+sessionNameInput.addEventListener('input', () => {
+    if (sessionFormMode === 'new') previewNewSession();
 });
 
-document.getElementById('saveSessionName').addEventListener('click', function() {
-    const sessionName = document.getElementById('sidepanelSessionName').value.trim();
-    if (sessionName.length <= 20) {
-        chrome.storage.local.get(['observatron'], function(result) {
-            const options = result.observatron || getDefaultOptions();
-            options.sessionName = sessionName;
-            chrome.storage.local.set({observatron: options}, function() {
-                if (chrome.runtime.lastError) {
-                    console.error('Storage set error:', chrome.runtime.lastError);
-                    return;
-                }
-                // Send updated options directly to worker
-                chrome.runtime.sendMessage({action: 'updateOptions', options: options});
-                loadSessionName(); // Reload from storage
-                document.getElementById('sessionDisplay').style.display = 'block';
-                document.getElementById('sessionEdit').style.display = 'none';
+sessionForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (saveSessionButton.disabled) return;
+    const mode = sessionFormMode;
+    saveSessionButton.disabled = true;
+    sessionForm.inert = true;
+    sessionError.hidden = true;
+    let saved = false;
+    try {
+        if (mode === 'legacy') {
+            const {observatron} = await chrome.storage.local.get('observatron');
+            const next = {...getDefaultOptions(), ...observatron, sessionName: sessionNameInput.value.trim()};
+            await chrome.storage.local.set({observatron: next});
+            sessionOptions = next;
+        } else {
+            const {sessions} = await sendPanelAction(mode === 'new' ? 'startSession' : 'editSessionCharter', undefined, {
+                label: sessionNameInput.value, charter: sessionCharterInput.value, sessionId: sessionHistory.value,
+                applicationEnvironment: sessionAppEnvironment.value, applicationBuild: sessionAppBuild.value
             });
-        });
-    } else {
-        showSessionNameError('Session name must be 20 characters or less');
+            knownSessions = sessions;
+        }
+        updateSessionDisplay();
+        if (mode === 'new') sessionFilter.value = 'current';
+        filterAndRenderNotes();
+        saved = true;
+    } catch (error) {
+        sessionError.textContent = error.message;
+        sessionError.hidden = false;
+    } finally {
+        sessionForm.inert = false;
+        saveSessionButton.disabled = false;
     }
-});
-
-document.getElementById('cancelSessionEdit').addEventListener('click', function() {
-    // Reload the current session name to reset any changes
-    loadSessionName();
-    document.getElementById('sessionDisplay').style.display = 'block';
-    document.getElementById('sessionEdit').style.display = 'none';
+    if (saved) closeSessionForm();
 });
 
 focusPanelTop();
@@ -1107,10 +1203,15 @@ function populateTypeFilter() {
 function filterAndRenderNotes() {
     const typeFilter = document.getElementById('typeFilter').value;
     const statusFilter = document.getElementById('statusFilter').value;
-    const activeFilters = [typeFilter, statusFilter].filter(value => value !== 'all').length;
+    const activeFilters = [typeFilter, statusFilter, sessionFilter.value].filter(value => value !== 'all').length;
     document.getElementById('active-note-filters').textContent = activeFilters ? ` (${activeFilters})` : '';
 
     let filteredNotes = allNotes;
+
+    if (sessionFilter.value === 'current') {
+        const active = knownSessions.at(-1);
+        if (active) filteredNotes = filteredNotes.filter(note => note.sessionId === active.id);
+    }
 
     // Filter by type (handle [] suffix)
     if (typeFilter !== 'all') {
@@ -1239,8 +1340,17 @@ function renderSavedNote(note, open) {
     text.className = 'note-text';
     text.textContent = note.text;
     const timestamp = document.createElement('small');
-    timestamp.textContent = date.toLocaleString();
+    const session = note.sessionId && (knownSessions.find(item => item.id === note.sessionId)?.name ?? note.sessionId);
+    timestamp.textContent = date.toLocaleString() + (session ? ' · ' + session : '');
     content.append(text, timestamp);
+    const urls = document.createElement('div');
+    urls.className = 'note-urls';
+    renderNoteUrls(urls, {pageUrl: storedNotePageUrl(note), resourceUrl: noteUrl(note.resourceUrl)});
+    content.append(urls);
+    const metadata = document.createElement('div');
+    metadata.className = 'note-urls';
+    renderMetadataLines(metadata, noteMetadataLines(note));
+    content.append(metadata);
 
     if (note.closingNote) {
         const closing = document.createElement('p');
@@ -1432,10 +1542,14 @@ chrome.storage.onChanged.addListener(function(changes, namespace) {
             populateTypeFilter();
             filterAndRenderNotes();
         }
+        if (changes.observatron_sessions) {
+            knownSessions = changes.observatron_sessions.newValue || [];
+            updateSessionDisplay();
+            filterAndRenderNotes();
+        }
         if (changes.observatron) {
-            // Update session display when options change (session name or folder structure)
-            const options = changes.observatron.newValue || getDefaultOptions();
-            updateSessionDisplay(options);
+            sessionOptions = {...getDefaultOptions(), ...changes.observatron.newValue};
+            updateSessionDisplay();
         }
     }
 });
@@ -1456,10 +1570,19 @@ document.addEventListener('DOMContentLoaded', function() {
     if (panelInspectedTabId === undefined) {
         // Take Note opens this page as a standalone browser tab.
         void chrome.tabs.getCurrent().then(async tab => {
-            if (tab?.url === location.href && await showPanelView('notes-tab')) newNoteButton.click();
+            if (tab?.url !== location.href) return;
+            const key = noteLaunchPageKey(tab.id);
+            const source = await chrome.storage.session.get(key).catch(() => ({}));
+            const context = typeof source[key] === 'string' ? {pageUrl: source[key]} : source[key];
+            if (await showPanelView('notes-tab')) openNewNote(context, tab.id);
         }).catch(() => {});
     }
-    loadSessionName();
+    chrome.storage.local.get(['observatron', 'observatron_sessions']).then(({observatron, observatron_sessions}) => {
+        sessionOptions = {...getDefaultOptions(), ...observatron};
+        knownSessions = observatron_sessions || [];
+        updateSessionDisplay();
+        filterAndRenderNotes();
+    });
     updateQueueStatus(); // Initial update
     setInterval(updateQueueStatus, 2000); // Update every 2 seconds
     document.getElementById('saveNotes').addEventListener('click', saveNotesAs);
@@ -1472,12 +1595,14 @@ document.addEventListener('DOMContentLoaded', function() {
     // Add filter event listeners
     document.getElementById('typeFilter').addEventListener('change', filterAndRenderNotes);
     document.getElementById('statusFilter').addEventListener('change', filterAndRenderNotes);
+    sessionFilter.addEventListener('change', filterAndRenderNotes);
     document.getElementById('clearFilters').addEventListener('click', clearFilters);
 });
 
 function clearFilters() {
     document.getElementById('typeFilter').value = 'all';
     document.getElementById('statusFilter').value = 'all';
+    sessionFilter.value = 'all';
     filterAndRenderNotes();
 }
 
@@ -1507,9 +1632,10 @@ function loadNotesFromFile(event) {
             const confirmed = confirm(`Found ${loadedNotes.length} notes in the file. This will replace all existing notes. Continue?`);
             if (confirmed) {
                 // Save to storage
-                chrome.storage.local.set({observatron_notes: loadedNotes}, function() {
+                const notes = loadedNotes.map(note => ({...note, pageUrl: storedNotePageUrl(note)}));
+                chrome.storage.local.set({observatron_notes: notes}, function() {
                     // Update memory
-                    allNotes = loadedNotes;
+                    allNotes = notes;
                     // Update UI
                     populateTypeFilter();
                     filterAndRenderNotes();
@@ -1550,6 +1676,25 @@ function clearNotes() {
 
 
 
+function renderMetadataLines(container, lines) {
+    container.replaceChildren(...lines.map(line => {
+        const row = document.createElement('div');
+        row.textContent = line;
+        return row;
+    }));
+    container.hidden = !lines.length;
+}
+
+function noteMetadataLines(note) {
+    const {findingSource, observedAt, viewport, zoom} = noteMetadata(note);
+    return [
+        findingSource && `Finding source: ${findingSourceLabels[findingSource]}`,
+        observedAt && `Observed at: ${observedAt}`,
+        viewport && `Viewport: ${viewport.width}${viewport.height ? ` × ${viewport.height}` : ''} CSS px`,
+        zoom && `Zoom: ${new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1}).format(zoom)}`
+    ].filter(Boolean);
+}
+
 function saveNotesAs() {
     const format = document.getElementById('exportFormat').value;
 
@@ -1565,7 +1710,7 @@ function saveNotesAs() {
 
         if (format === 'json') {
             // JSON format
-            content = JSON.stringify(notes, null, 2);
+            content = JSON.stringify(notes.map(note => ({...note, pageUrl: storedNotePageUrl(note)})), null, 2);
             mimeType = 'application/json';
             extension = 'json';
         } else {
@@ -1585,6 +1730,12 @@ function saveNotesAs() {
                 const statusText = isSpecialNote ? ` : ${note.status.toUpperCase()}` : '';
 
                 content += `${formattedDate}: ${noteType}${statusText}\n\n`;
+                if (note.sessionId) content += `Session: ${note.sessionId}\n`;
+                const pageUrl = storedNotePageUrl(note);
+                const resourceUrl = noteUrl(note.resourceUrl);
+                if (pageUrl) content += `Page URL: ${pageUrl}\n`;
+                if (resourceUrl) content += `Resource URL: ${resourceUrl}\n`;
+                for (const line of noteMetadataLines(note)) content += `${line}\n`;
                 content += `${note.text}\n`;
 
                 // Add closing note if present

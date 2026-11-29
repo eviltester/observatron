@@ -128,7 +128,9 @@ function buildOptionsUI(containerId) {
     addOptionsGroup(container, 'Downloads', `
         <label class="options-field">Folder in Downloads <input type="text" id="filepath"></label>
         <label class="options-field">File prefix <input type="text" id="fileprefix"></label>
-        <label class="options-field">Session name <input type="text" id="sessionname"></label>
+        <div id="legacy-session-name">
+            <label class="options-field">Session name <input type="text" id="sessionname"></label>
+        </div>
         <label class="options-field">Folder structure
             <select id="folderStructure">
                 <option value="nested">Nested folders (2025/12/28/session)</option>
@@ -529,8 +531,12 @@ document.addEventListener('DOMContentLoaded', function() {
             newerOptionsReceived = true;
             showStoredOptions(changes.observatron.newValue);
         }
+        if (area === 'local' && changes.observatron_sessions) {
+            document.getElementById('legacy-session-name').hidden = Boolean(changes.observatron_sessions.newValue?.length);
+        }
     });
-    chrome.storage.local.get('observatron').then(({observatron}) => {
+    chrome.storage.local.get(['observatron', 'observatron_sessions']).then(({observatron, observatron_sessions}) => {
         if (!newerOptionsReceived) showStoredOptions(observatron);
+        document.getElementById('legacy-session-name').hidden = Boolean(observatron_sessions?.length);
     }).catch(error => console.error('Error loading options:', error));
 });

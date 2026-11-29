@@ -182,9 +182,3 @@ function migratePageReviewOptions(stored) {
     if (current.brokenImagesOutput === undefined && current.reportBrokenImages === true) current.brokenImagesOutput = 'notes';
     return current;
 }
-
-function sanitizeSessionName(sessionName) {
-    if (!sessionName) return "";
-    // Only allow a-z and 0-9, replace everything else with dashes
-    return sessionName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-}

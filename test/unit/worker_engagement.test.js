@@ -12,6 +12,7 @@ const rulesSource = readFileSync(resolve(scripts, 'traffic_rules.js'), 'utf8')
 const sharedSource = readFileSync(resolve(scripts, 'shared.js'), 'utf8')
 const noteSource = readFileSync(resolve(scripts, 'note_parser.js'), 'utf8')
 const menuSource = readFileSync(resolve(scripts, 'context_menu.js'), 'utf8')
+const filenamesSource = readFileSync(resolve(scripts, 'filenames.js'), 'utf8')
 
 function startWorker(storage, restore = Promise.resolve(storage)) {
   const chrome = createChromeMock()
@@ -41,6 +42,7 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
   runInContext(sharedSource, context)
   runInContext(noteSource, context)
   runInContext(menuSource, context)
+  runInContext(filenamesSource, context)
   runInContext(workerSource, context)
   return { chrome, context }
 }
@@ -212,6 +214,55 @@ describe('worker engagement', () => {
     expect(storage.observatronEngagedDomain).toBeNull()
     expect(chrome.contextMenus.update).toHaveBeenCalledWith('startObserving', {enabled: true}, expect.any(Function))
   })
+})
+
+it('keeps each charter with its session and tags notes with the current session after restart', async () => {
+  const storage = {observatron: {engaged: false}, observatron_notes: []}
+  const first = startWorker(storage)
+  first.context.navigator = {userAgentData: {getHighEntropyValues: vi.fn().mockResolvedValue({
+    fullVersionList: [{brand: 'Google Chrome', version: '145.0.12.34'}]
+  })}}
+  first.chrome.runtime.getPlatformInfo = vi.fn().mockResolvedValue({os: 'win'})
+  const send = ({chrome}, request) => new Promise(resolve => chrome.runtime.onMessage.addListener.mock.calls[0][0](
+    request, {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}, resolve))
+  const {sessions: [firstSession]} = await send(first, {
+    method: 'startSession', label: 'Checkout', charter: 'Initial charter', applicationEnvironment: ' Staging ', applicationBuild: 'v12'
+  })
+  expect(firstSession.environment).toEqual({browser: 'Google Chrome', browserVersion: '145.0.12.34', os: 'Windows',
+    applicationEnvironment: 'Staging', applicationBuild: 'v12'})
+  const {sessions: [, activeSession]} = await send(first, {method: 'startSession', label: 'Search', charter: 'Review search'})
+  const restarted = startWorker(storage)
+  expect(await send(restarted, {method: 'editSessionCharter', sessionId: firstSession.id, charter: 'Updated checkout charter', applicationBuild: 'v13'}))
+    .toMatchObject({success: true, sessions: [{...firstSession, charter: 'Updated checkout charter',
+      environment: {...firstSession.environment, applicationBuild: 'v13'}}, activeSession]})
+
+  expect(await send(restarted, {method: 'saveNote', noteText: 'Saved in the search session'})).toMatchObject({success: true})
+  expect(storage.observatron_notes).toMatchObject([{text: 'Saved in the search session', sessionId: activeSession.id}])
+  expect(restarted.chrome.downloads.download).toHaveBeenCalledWith(
+    expect.objectContaining({filename: expect.stringContaining(`${activeSession.startDate}-${activeSession.name}/`)}),
+    expect.any(Function)
+  )
+})
+
+it('saves a note with separate source and resource URLs without using the screenshot target URL', async () => {
+  const storage = {observatron: {engaged: false}, observatron_notes: []}
+  const {chrome, context} = startWorker(storage)
+  await runInContext('optionsReady', context)
+  const onMessage = chrome.runtime.onMessage.addListener.mock.calls[0][0]
+  const notePageUrl = 'https://example.test/checkout?stage=2#delivery'
+  const noteResourceUrl = 'https://cdn.example.test/stock?area=west'
+  const metadata = {findingSource: 'network-errors', observedAt: '2026-11-29T13:00:00.000Z', viewport: {width: 768, height: 600}, zoom: 1.25}
+  const result = await new Promise(resolve => onMessage({
+    method: 'saveNote', noteText: 'Stock check failed',
+    pageUrl: 'https://example.test/another-page', notePageUrl, noteResourceUrl, metadata
+  }, {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}, resolve))
+
+  expect(result).toMatchObject({success: true})
+  expect(storage.observatron_notes).toMatchObject([{
+    text: 'Stock check failed', pageUrl: notePageUrl, resourceUrl: noteResourceUrl, ...metadata
+  }])
+  expect(decodeURIComponent(chrome.downloads.download.mock.calls[0][0].url)).toContain(notePageUrl)
+  expect(decodeURIComponent(chrome.downloads.download.mock.calls[0][0].url)).toContain(metadata.observedAt)
 })
 
 it('changes the type of an open note while preserving the note and its attachments', async () => {

@@ -70,7 +70,7 @@ function ContextMenus() {
                 }
                 return;
             case 'logNote':
-                logANote();
+                void logANote(tab).catch(error => console.warn(error.message));
                 return;
             case 'saveComments':
                 void optionsReady.then(() => saveComments(tab)).catch(error => console.warn(error.message));

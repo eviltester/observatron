@@ -21,7 +21,7 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
         monitorTabs.setRunning(review.id, reportRunning || Boolean(noteReviewRunning));
     }
 
-    function renderFinding(asset) {
+    function renderFinding(asset, {viewport, zoom}) {
         const row = findings.insertRow();
         const response = document.createElement('code');
         response.className = 'report-status';
@@ -39,7 +39,9 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
         add.textContent = 'Add to Note Draft';
         add.setAttribute('aria-label', `Add to Note Draft (${asset.url})`);
         add.addEventListener('click', () => appendToMonitorNoteDraft(
-            `! Broken ${assetName}\nPage: ${asset.source}\nURL: ${asset.url}\n${label}: ${asset.text}\n${statuses}`
+            `! Broken ${assetName}\nPage: ${asset.source}\nURL: ${asset.url}\n${label}: ${asset.text}\n${statuses}`,
+            {pageUrl: asset.source, resourceUrl: asset.url, findingSource: `broken-${assetName}s`,
+                observedAt: asset.observedAt, viewport, zoom}
         ));
         evidence.append(address, detail, add);
         row.insertCell().append(evidence);
@@ -64,7 +66,7 @@ for (const review of document.querySelectorAll('[data-resource-review]')) {
             return;
         }
 
-        for (const asset of report.findings.slice(findings.children.length)) renderFinding(asset);
+        for (const asset of report.findings.slice(findings.children.length)) renderFinding(asset, report);
         if (report.error) {
             status.textContent = `Could not finish checking ${assetName}s. ${report.error}`;
         } else if (report.running) {

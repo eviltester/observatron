@@ -11,6 +11,7 @@ const monitorTabsScript = readFileSync(resolve(panelPath, 'monitor-tabs.js'), 'u
 const rulesScript = readFileSync(resolve(panelPath, '../javascript/traffic_rules.js'), 'utf8')
 const optionsScript = readFileSync(resolve(panelPath, '../javascript/observatron_options.js'), 'utf8')
 const reportScript = readFileSync(resolve(panelPath, '../javascript/capture_report.js'), 'utf8')
+const sharedScript = readFileSync(resolve(panelPath, '../javascript/shared.js'), 'utf8')
 const workerScript = readFileSync(resolve(panelPath, '../javascript/capture_worker.js'), 'utf8')
 const accessibilityScanScript = readFileSync(resolve(panelPath, '../javascript/accessibility_scan.js'), 'utf8')
 
@@ -67,7 +68,7 @@ function captureEnvironment(savedRules, initialOptions = {}) {
     }
   }
   const {handle, scanResponsiveAccessibility, updateCapturePage} = runInNewContext(
-    `${optionsScript}\n${rulesScript}\n${reportScript}\n${workerScript}\n${accessibilityScanScript}\n({handle: handleCaptureCommand, scanResponsiveAccessibility, updateCapturePage})`,
+    `${optionsScript}\n${rulesScript}\n${reportScript}\n${sharedScript}\n${workerScript}\n${accessibilityScanScript}\n({handle: handleCaptureCommand, scanResponsiveAccessibility, updateCapturePage})`,
     {chrome, URL, crypto, Date, setTimeout, clearTimeout, console, saveNoteFromMessage})
   chrome.runtime.sendMessage = vi.fn(request => {
     if (request.method === 'changeSavedTrafficRules') return Promise.resolve({success: true})
@@ -284,6 +285,10 @@ describe('Traffic Monitor', () => {
 
     response.querySelector('button').click()
     const note = monitor.appendToNoteDraft.mock.calls[0][0]
+    expect(monitor.appendToNoteDraft.mock.calls[0][1]).toEqual({
+      pageUrl: 'https://staging.example.test/', resourceUrl: 'https://analytics.example.test/pixel',
+      findingSource: 'traffic', observedAt: expect.any(String)
+    })
     expect(note).toContain('Traffic Monitor match for Checkout email')
     expect(note).toContain('Response · POST https://analytics.example.test/pixel')
     expect(note).toContain('First match at line 3, column 5')
@@ -449,8 +454,9 @@ it('captures console messages and exceptions, shares the debugger, and clears re
   expect(monitor.consoleResults.textContent).toContain('console.warn · <b>warning</b>')
   expect(monitor.consoleResults.querySelector('b')).toBeNull()
   monitor.consoleResults.querySelector('button').click()
-  expect(monitor.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining('Uncaught Error: thrown'))
-  expect(monitor.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining('script.js:10:3'))
+  const noteContext = {pageUrl: 'https://staging.example.test/', findingSource: 'console', observedAt: expect.any(String)}
+  expect(monitor.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining('Uncaught Error: thrown'), noteContext)
+  expect(monitor.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining('script.js:10:3'), noteContext)
 
   monitor.consoleClear.click()
   await vi.waitFor(() => expect(monitor.consoleResults.childElementCount).toBe(0))
@@ -495,7 +501,8 @@ it('reports network errors independently of Traffic while sharing the Network do
   expect(panel.matches.childElementCount).toBe(0)
   expect(panel.networkResults.textContent).toContain('net::ERR_NAME_NOT_RESOLVED')
   panel.networkResults.lastElementChild.querySelector('button').click()
-  expect(panel.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining(`HTTP 503 Service Unavailable\nPOST ${resource}\nPage: ${page}`))
+  expect(panel.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining(`HTTP 503 Service Unavailable\nPOST ${resource}\nPage: ${page}`),
+    {pageUrl: 'https://staging.example.test/', resourceUrl: resource, findingSource: 'network-errors', observedAt: expect.any(String)})
 
   panel.networkClear.click()
   await vi.waitFor(() => expect(panel.networkBadge.hidden).toBe(true))
@@ -523,7 +530,11 @@ it('saves automatic network errors as AutoNotes and switches to reports without 
   expect(saveNoteFromMessage).not.toHaveBeenCalled()
   emit('Network.requestWillBeSent', {requestId: '1', request})
   emit('Network.responseReceived', {requestId: '1', response: {status: 404}})
-  expect(saveNoteFromMessage).toHaveBeenCalledWith(expect.stringContaining(`@AutoNote Network Error · HTTP 404\nGET ${request.url}`))
+  expect(saveNoteFromMessage).toHaveBeenCalledWith(expect.stringContaining(`@AutoNote Network Error · HTTP 404\nGET ${request.url}`),
+    expect.objectContaining({pageUrl: 'https://staging.example.test/', resourceUrl: request.url}))
+  expect(await saveNoteFromMessage.mock.calls[0][1].metadata).toMatchObject({
+    findingSource: 'network-errors', observedAt: expect.any(String)
+  })
   expect(panel.networkResults.childElementCount).toBe(0)
 
   environment.setOptions({autoNetworkErrors: true, networkErrorsOutput: 'report'})
@@ -630,6 +641,8 @@ it('scans each responsive width in the same document and restores the viewport a
   const environment = captureEnvironment([])
   const {chrome, scanResponsiveAccessibility} = environment
   const url = 'https://staging.example.test/'
+  const observedAt = '2026-11-29T13:00:00.000Z'
+  chrome.tabs.getZoom = vi.fn().mockResolvedValue(1.25)
   let width = 1024
   let failScan = false
   chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
@@ -646,11 +659,13 @@ it('scans each responsive width in the same document and restores the viewport a
     expect(args[1]).toBe(false)
     scans.push(width)
     if (failScan && width === 768) throw new Error('Axe failed')
-    return [{result: {url, violations: width === 360 ? [{id: 'button-name'}] : [], needsReview: []}}]
+    return [{result: {url, violations: width === 360 ? [{id: 'button-name'}] : [], needsReview: [],
+      viewport: {width, height: 720}, observedAt}}]
   })}
   const result = await scanResponsiveAccessibility(7, url)
   expect(scans).toEqual([360, 768, 1280])
   expect(result.viewports.map(result => [result.width, result.violations.length])).toEqual([[360, 1], [768, 0], [1280, 0]])
+  expect(result.viewports[1]).toMatchObject({viewport: {width: 768, height: 720}, observedAt, zoom: 1.25})
   expect(width).toBe(1024)
   expect(chrome.debugger.detach).toHaveBeenCalledWith({tabId: 7})
 

@@ -66,6 +66,51 @@ function getSpecialNoteTypeFromString(theString){
 
 const noteLocatorPrefix = 'Element locator: ';
 
+function noteUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:', 'file:', 'chrome:', 'edge:', 'about:'].includes(url.protocol) &&
+      url.href !== 'about:blank' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function storedNotePageUrl(note) {
+  if (Object.hasOwn(note, 'pageUrl')) return noteUrl(note.pageUrl);
+  // Recover a page from explicit legacy evidence only when it is unambiguous.
+  const locators = Array.isArray(note.locators) ? note.locators : [];
+  const urls = new Set(locators.map(locator => noteUrl(locator?.pageUrl)).filter(Boolean));
+  for (const line of (typeof note.text === 'string' ? note.text : '').split(/\r?\n/)) {
+    const match = /^Page:\s+(\S+)\s*$/.exec(line);
+    if (match) {
+      const url = noteUrl(match[1]);
+      if (url) urls.add(url);
+    }
+  }
+  return urls.size === 1 ? urls.values().next().value : null;
+}
+
+const findingSourceLabels = {
+    axe: 'Axe', 'html-comments': 'HTML Comments', 'broken-links': 'Broken Links', 'broken-images': 'Broken Images',
+    traffic: 'Traffic', 'network-errors': 'Network Errors', console: 'Console'
+};
+
+function noteMetadata({findingSource, observedAt, viewport, zoom} = {}) {
+    const metadata = {};
+    if (Object.hasOwn(findingSourceLabels, findingSource)) metadata.findingSource = findingSource;
+    if (typeof observedAt === 'string' && Number.isFinite(Date.parse(observedAt))) {
+        metadata.observedAt = new Date(observedAt).toISOString();
+    }
+    if (Number.isInteger(viewport?.width) && viewport.width > 0) {
+        metadata.viewport = {width: viewport.width};
+        if (Number.isInteger(viewport.height) && viewport.height > 0) metadata.viewport.height = viewport.height;
+    }
+    if (Number.isFinite(zoom) && zoom > 0) metadata.zoom = zoom;
+    return metadata;
+}
+
 function formatNoteLocator({pageUrl, selectors}) {
   return noteLocatorPrefix + JSON.stringify({pageUrl, selectors});
 }
@@ -97,7 +142,10 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     getSpecialNoteTypeFromString,
     formatNoteLocator,
-    readNoteLocators
+    readNoteLocators,
+    noteUrl,
+    storedNotePageUrl,
+    noteMetadata
   };
 }
 

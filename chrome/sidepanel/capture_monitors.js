@@ -257,15 +257,15 @@
         saveButton.disabled = saving || selected.size === 0;
     }
 
-    function noteButton(text) {
+    function noteButton(text, context) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Add to Note Draft';
-        button.addEventListener('click', () => appendToMonitorNoteDraft(text));
+        button.addEventListener('click', () => appendToMonitorNoteDraft(text, context));
         return button;
     }
 
-    function renderTrafficMatch({id, rule, traffic: {direction, method, resource, requestUrl, time, statusCode, contentType}, location, excerpt}) {
+    function renderTrafficMatch({id, rule, traffic: {direction, method, resource, requestUrl, pageUrl, time, statusCode, contentType}, location, excerpt}) {
         const item = document.createElement('li');
         const label = document.createElement('label');
         const checkbox = document.createElement('input');
@@ -294,7 +294,8 @@
         snippet.append(excerpt.before, highlight, excerpt.after);
         details.append(summary, request, bodyInfo, snippet);
 
-        item.append(label, noteButton(`Traffic Monitor match for ${rule.name}\n${destination}\n${location}\nObserved at ${time}`), details);
+        item.append(label, noteButton(`Traffic Monitor match for ${rule.name}\n${destination}\n${location}\nObserved at ${time}`,
+            {pageUrl, resourceUrl: resource, findingSource: 'traffic', observedAt: time}), details);
         return item;
     }
 
@@ -323,12 +324,15 @@
         const evidence = document.createElement('pre');
         const text = formatNetworkError(error);
         evidence.textContent = text;
-        details.append(evidence, noteButton(text));
+        details.append(evidence, noteButton(text, {
+            pageUrl: error.topPageUrl || error.pageUrl, resourceUrl: error.requestUrl,
+            findingSource: 'network-errors', observedAt: error.time
+        }));
         cell.append(details);
         return row;
     }
 
-    function renderConsoleEntry({level, message, location, stack, time}) {
+    function renderConsoleEntry({level, message, location, stack, time, pageUrl}) {
         const item = document.createElement('li');
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -340,7 +344,7 @@
         evidence.textContent = [message, stack].filter(Boolean).join('\n\n');
         details.append(summary, source, evidence);
         item.append(details, noteButton([`Console Monitor · ${level}`, message, location, `Observed at ${time}`, stack]
-            .filter(Boolean).join('\n')));
+            .filter(Boolean).join('\n'), {pageUrl, findingSource: 'console', observedAt: time}));
         return item;
     }
 }

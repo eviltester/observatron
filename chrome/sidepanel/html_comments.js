@@ -37,7 +37,7 @@
             return;
         }
 
-        const {comments, url} = next;
+        const {comments, url, observedAt, viewport, zoom} = next;
         status.textContent = `${count ? `${label} found` : 'No HTML comments found'} on ${url}`;
         for (const [index, comment] of comments.entries()) {
             const item = document.createElement('li');
@@ -56,7 +56,9 @@
             add.type = 'button';
             add.textContent = 'Add to Note Draft';
             add.setAttribute('aria-label', `Add to Note Draft (comment ${index + 1})`);
-            add.addEventListener('click', () => appendToMonitorNoteDraft(`HTML comment\nPage: ${url}\n\n${comment}`));
+            add.addEventListener('click', () => appendToMonitorNoteDraft(`HTML comment\nPage: ${url}\n\n${comment}`, {
+                pageUrl: url, findingSource: 'html-comments', observedAt, viewport, zoom
+            }));
             details.append(summary, pre, add);
             item.append(details);
             findings.append(item);
@@ -86,7 +88,8 @@
             const tab = await requireObservedPanelTarget();
             const result = await chrome.tabs.sendMessage(tab.id, {method: 'scanCommentsForSave'}, {frameId: 0});
             if (result?.url !== tab.url) throw new Error('The target page changed. Run the check again.');
-            await pageReport.save(tab, result);
+            const observedAt = new Date().toISOString();
+            await pageReport.save(tab, {...result, observedAt, ...await readNoteViewport(tab.id, tab.url)});
         } catch {
             status.textContent = 'Could not scan for HTML comments. Open or reload an HTTP or HTTPS page and try again.';
         } finally {

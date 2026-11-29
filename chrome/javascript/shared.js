@@ -6,6 +6,29 @@ const hudPositionKey = tabId => `${hudVisibilityKey(tabId)}:position`;
 const hudCountsKey = tabId => `${hudVisibilityKey(tabId)}:counts`;
 const hudDestinationKey = tabId => `${hudVisibilityKey(tabId)}:destination`;
 const regionRecordingRequestKey = tabId => `observatron-region-recording:${tabId}`;
+const noteLaunchPageKey = tabId => `observatron-note-launch:${tabId}`;
+async function readTabZoom(tabId) {
+    return chrome.tabs.getZoom?.(tabId).catch(() => undefined);
+}
+
+async function readNoteViewport(tabId, pageUrl) {
+    if (!Number.isInteger(tabId) || !pageUrl) return {};
+    try {
+        const [[{result}], zoom] = await Promise.all([
+            chrome.scripting.executeScript({target: {tabId}, func: () => ({
+                url: location.href, width: window.innerWidth, height: window.innerHeight
+            })}),
+            readTabZoom(tabId)
+        ]);
+        if (result?.url !== pageUrl) return {};
+        const current = await chrome.tabs.get(tabId);
+        if (current.url !== pageUrl || (current.pendingUrl && current.pendingUrl !== pageUrl)) return {};
+        return {viewport: {width: result.width, height: result.height}, zoom};
+    } catch {
+        return {};
+    }
+}
+
 const hudMonitorDestinations = {
     axe: 'accessibility-review', comments: 'html-comments-review', links: 'broken-links-review',
     images: 'broken-images-review', traffic: 'traffic-monitor', networkErrors: 'network-errors-monitor',

@@ -105,6 +105,10 @@ Type of notes are:
 
 In **Saved Notes**, each row shows the date and local time. Expand a note to see its contents and actions. Use **Change Type** on an open note to choose a built-in or custom type. A custom type ending in `[]` supports both statuses.
 
+New notes store the source page in a separate `pageUrl` field. A draft keeps its starting page as you switch tabs. Findings can also carry a `resourceUrl` for the affected request, link, or image. Expand a saved note to see these URLs. JSON and text exports include them when available. For older notes, Observatron can recover the page from a single explicit page line or an element locator.
+
+Finding notes include the review or monitor that produced them and the time the finding was observed. Notes also show the viewport in CSS pixels and browser zoom when those values are available. Responsive Axe findings keep the viewport used during the scan. Live monitor findings record the viewport and zoom when you open the note draft, if the source page is still available. Expand a saved note to see these details, or export them as JSON or text.
+
 When saving a note with **Include element screenshot**, choose the last clicked element or the selection in DevTools. The note links to the cropped image when capture succeeds. If a screenshot fails, Observatron saves the note and shows the reason below **Save Note**.
 
 When you save a screenshot it will have `_note_noteid` at the end of the filename.
@@ -112,6 +116,12 @@ When you save a screenshot it will have `_note_noteid` at the end of the filenam
 e.g. "obs_2019-02-20-11-32-57-314-screenshot-1201x1104_note_1550662375417.jpg"
 
 This can help you cross-reference screenshots to notes, although the timestamping should mean that the screenshot is the next file saved after the note.
+
+## Testing Sessions
+
+Click **New Session** in the session row and review the download folder. Enter an optional label and a charter describing what you want to test, then click **Start Session**. The default name uses the local start time, for example `session-14-30-52`. A label like `Checkout` gives `checkout-14-30-52`. Observatron adds a number if the name is already in use that day. The folder uses the session's start date for captures made after midnight.
+
+Observatron records the browser version and operating system when you start a session. You can enter the application environment and build when creating or editing it. Expand **Session details** to see the current charter and environment. Click **Edit** in the session row to update them, or choose an earlier session in the editor. In the Notes Collection, choose **This Session** for notes saved during the active session or **All Sessions** to include earlier notes.
 
 ## Observed Domains
 

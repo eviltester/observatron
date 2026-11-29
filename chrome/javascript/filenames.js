@@ -12,46 +12,40 @@ function sanitizeSessionName(sessionName) {
     return sessionName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 
-// Generate filename with timestamp and folder structure
-function getFileName(filepath, fileprefix, filetype, extension, sessionName, folderStructure){
-    var datePart = new Date();
-    
-    var dateString = datePart.getFullYear() +
-                    "-" + zeropadDigits(datePart.getMonth()+1,2) +
-                    "-" + zeropadDigits(datePart.getDate(),2) +
-                    "-" + zeropadDigits(datePart.getHours(),2) + 
-                    "-" + zeropadDigits(datePart.getMinutes(),2) + 
-                    "-" + zeropadDigits(datePart.getSeconds(),2) +
-                    "-" + zeropadDigits(datePart.getMilliseconds(),3);
-    
-    var sanitizedSession = sanitizeSessionName(sessionName || "");
-    
-    var folderpath;
-    if (folderStructure === "flat") {
-        // Flat structure: 2025-12-28-sessionname/
-        var flatFolder = datePart.getFullYear() + "-" +
-                        zeropadDigits(datePart.getMonth()+1,2) + "-" +
-                        zeropadDigits(datePart.getDate(),2);
-        if (sanitizedSession) {
-            flatFolder += "-" + sanitizedSession;
-        }
-        folderpath = flatFolder + "/";
-    } else {
-        // Nested structure: observatron/2025/12/28/sessionname/
-        var sessionFolder = sanitizedSession ? sanitizedSession + "/" : "";
-        folderpath = datePart.getFullYear() + "/" +
-                    zeropadDigits(datePart.getMonth()+1,2) + "/" +
-                    zeropadDigits(datePart.getDate(),2) + "/" +
-                    sessionFolder;
+function localSessionDate(date = new Date()) {
+    return [date.getFullYear(), zeropadDigits(date.getMonth() + 1, 2), zeropadDigits(date.getDate(), 2)].join('-');
+}
+
+function sessionTime(date) {
+    return [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => zeropadDigits(value, 2)).join('-');
+}
+
+function nextSessionName(label, now, sessions, legacyName) {
+    const startDate = localSessionDate(now);
+    const time = sessionTime(now);
+    const prefix = sanitizeSessionName(label) || 'session';
+    const used = new Set(sessions.filter(session => session.startDate === startDate).map(session => session.name));
+    used.add(sanitizeSessionName(legacyName));
+    for (let number = 1; ; number++) {
+        const suffix = number === 1 ? time : `${time}-${number}`;
+        const name = `${prefix.slice(0, 19 - suffix.length).replace(/-$/, '')}-${suffix}`;
+        if (!used.has(name)) return name;
     }
-    
-    var downloadFileName =  filepath+
-                            folderpath+
-                            fileprefix+
-                            dateString+
-                            "-" + filetype + "." + extension;
-    
-    return downloadFileName;
+}
+
+function getSessionFolder(filepath, sessionName, folderStructure, folderDate = localSessionDate()) {
+    const name = sanitizeSessionName(sessionName);
+    if (folderStructure === 'flat') return filepath + folderDate + (name ? `-${name}` : '') + '/';
+    return filepath + folderDate.replaceAll('-', '/') + '/' + (name ? `${name}/` : '');
+}
+
+// Filenames use the capture time. A managed session can supply its own folder date.
+function getFileName(filepath, fileprefix, filetype, extension, sessionName, folderStructure, folderDate) {
+    const now = new Date();
+    const date = localSessionDate(now);
+    const timestamp = `${date}-${sessionTime(now)}-${zeropadDigits(now.getMilliseconds(), 3)}`;
+    const folder = getSessionFolder(filepath, sessionName, folderStructure, folderDate ?? date);
+    return `${folder}${fileprefix}${timestamp}-${filetype}.${extension}`;
 }
 
 // Export for module usage (ESM)
@@ -60,7 +54,9 @@ if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         zeropadDigits: zeropadDigits,
         sanitizeSessionName: sanitizeSessionName,
-        getFileName: getFileName
+        getFileName,
+        localSessionDate,
+        nextSessionName
     };
 }
 

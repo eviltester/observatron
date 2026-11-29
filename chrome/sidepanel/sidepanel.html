@@ -50,15 +50,36 @@
     <div class="session-section" data-focused-panel="notes-panel">
         <div id="sessionDisplay">
             <strong>Session:</strong> <span id="sessionPath">observatron/YYYY/MM/DD/</span>
-            <button id="editSessionName">Edit</button>
+            <button id="editSessionName" type="button">Edit</button>
+            <button id="newSession" type="button">New Session</button>
+            <details id="sessionCharterDisplay" hidden>
+                <summary>Session details</summary>
+                <p id="sessionCharterText"></p>
+                <div id="sessionEnvironment" class="note-urls"></div>
+            </details>
         </div>
-        <div id="sessionEdit" style="display: none;">
-            <label for="sidepanelSessionName">Session Name:</label>
-            <input type="text" id="sidepanelSessionName" maxlength="20" placeholder="e.g. check files" style="width: 150px;">
-            <div id="sessionNameError" style="color: red; font-size: 12px; display: none;"></div>
-            <button id="saveSessionName">Save</button>
-            <button id="cancelSessionEdit">Cancel</button>
-        </div>
+        <form id="sessionEdit" hidden>
+            <div id="sessionNameSetting">
+                <label for="sidepanelSessionName" id="sessionNameLabel">Session name</label>
+                <input type="text" id="sidepanelSessionName" maxlength="20" placeholder="e.g. checkout">
+            </div>
+            <label id="sessionHistorySetting" hidden>
+                Session
+                <select id="sessionHistory"></select>
+            </label>
+            <p id="sessionPreview" hidden></p>
+            <div id="sessionCharterSetting">
+                <label for="sessionCharter">Charter</label>
+                <textarea id="sessionCharter" rows="4"></textarea>
+                <label for="sessionAppEnvironment">Application environment (optional)</label>
+                <input type="text" id="sessionAppEnvironment" maxlength="120" placeholder="e.g. staging">
+                <label for="sessionAppBuild">Application build (optional)</label>
+                <input type="text" id="sessionAppBuild" maxlength="120" placeholder="e.g. 2.8.3 or a commit SHA">
+            </div>
+            <p id="sessionNameError" class="note-edit-error" role="alert" hidden></p>
+            <button id="saveSessionName" type="submit">Save</button>
+            <button id="cancelSessionEdit" type="button">Cancel</button>
+        </form>
     </div>
 
     <details id="observatron-tools" class="observatron-section">
@@ -277,6 +298,7 @@
             </div>
             <div id="note-editor" hidden>
                 <h2 id="note-editor-heading">Add Note to Log</h2>
+                <div id="note-draft-urls" class="note-urls" hidden></div>
                 <p id="note-format">Format: (? question, ! bug, - todo, @customtype)</p>
                 <textarea id="noteText" aria-labelledby="note-editor-heading" aria-describedby="note-format" placeholder="Enter your note here..."></textarea>
                 <div class="note-attachment-options" data-page-action>
@@ -340,6 +362,12 @@
                           <option value="closed">Closed</option>
                       </select>
                       </label>
+                      <label>Session
+                      <select id="sessionFilter">
+                          <option value="all">All Sessions</option>
+                          <option value="current" disabled>This Session</option>
+                      </select>
+                      </label>
                       <button id="clearFilters">Clear Filters</button>
                   </div>
               </details>
@@ -360,6 +388,7 @@
 
        <script src="../javascript/shared.js"></script>
        <script src="../javascript/observatron_options.js"></script>
+       <script src="../javascript/filenames.js"></script>
        <script src="../javascript/note_parser.js"></script>
        <script src="../javascript/inspected_element.js"></script>
        <script src="../javascript/capture_report.js"></script>

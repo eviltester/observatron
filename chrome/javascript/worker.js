@@ -15,9 +15,11 @@ var engagedDomain = null;
 var sideBarSide= "left";
 var sidepanelShown = false;
 let optionsLoaded = false;
+let sessions = [];
 
 const optionsReady = restoreOptions();
 let engagementChange = optionsReady;
+let sessionWrite = optionsReady;
 let trafficRulesWrite = Promise.resolve();
 let noteWrite = Promise.resolve();
 let lastNoteId = 0;
@@ -135,7 +137,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   for (const key of noteKeys) pendingReviewNotes.delete(key);
   Promise.allSettled([hudReads.get(tabId)]).then(() => chrome.storage.session.remove([
     ...reviewKeys, ...noteKeys, ...assetKeys, hudVisibilityKey(tabId), hudPositionKey(tabId), hudCountsKey(tabId), hudDestinationKey(tabId),
-    regionRecordingRequestKey(tabId)
+    regionRecordingRequestKey(tabId), noteLaunchPageKey(tabId)
   ])).catch(() => {});
 });
 
@@ -174,7 +176,8 @@ chrome.runtime.onStartup.addListener(() => {
 
 async function restoreOptions() {
   try {
-    const saved = await chrome.storage.local.get(['observatron', 'observatronEngagedDomain']);
+    const saved = await chrome.storage.local.get(['observatron', 'observatronEngagedDomain', 'observatron_sessions']);
+    sessions = saved.observatron_sessions || [];
     engagedDomain = saved.observatronEngagedDomain || null;
     const migrated = migratePageReviewOptions(saved.observatron);
     if (migrated.observedDomains === undefined && engagedDomain) migrated.observedDomains = engagedDomain;
@@ -189,6 +192,47 @@ async function restoreOptions() {
   } finally {
     optionsLoaded = true;
   }
+}
+
+async function readSessionEnvironment() {
+  const agent = globalThis.navigator;
+  const hints = agent?.userAgentData;
+  const [versions, platform] = await Promise.all([
+    hints?.getHighEntropyValues(['fullVersionList']).catch(() => undefined),
+    chrome.runtime.getPlatformInfo?.().catch(() => undefined)
+  ]);
+  const brands = versions?.fullVersionList ?? hints?.brands ?? [];
+  const browser = ['Microsoft Edge', 'Google Chrome', 'Chromium']
+    .map(name => brands.find(brand => brand.brand === name)).find(Boolean);
+  const chromeVersion = /Chrome\/([\d.]+)/.exec(agent?.userAgent || '')?.[1];
+  const osNames = {win: 'Windows', mac: 'macOS', linux: 'Linux', cros: 'ChromeOS', android: 'Android', fuchsia: 'Fuchsia'};
+  return {
+    browser: browser?.brand ?? (chromeVersion ? 'Chrome' : undefined),
+    browserVersion: browser?.version ?? chromeVersion,
+    os: osNames[platform?.os] ?? hints?.platform
+  };
+}
+
+async function saveSession({method, label, charter, sessionId, applicationEnvironment, applicationBuild}) {
+  if (typeof charter !== 'string') throw new Error('Enter a valid charter.');
+  const application = {};
+  if (typeof applicationEnvironment === 'string') application.applicationEnvironment = applicationEnvironment.trim().slice(0, 120);
+  if (typeof applicationBuild === 'string') application.applicationBuild = applicationBuild.trim().slice(0, 120);
+  let next;
+  if (method === 'startSession') {
+    const now = new Date();
+    const startDate = localSessionDate(now);
+    const name = nextSessionName(typeof label === 'string' ? label : '', now, sessions, options.sessionName);
+    const environment = {...await readSessionEnvironment(), ...application};
+    next = [...sessions, {id: `${startDate}/${name}`, name, startDate, startedAt: now.toISOString(), charter, environment}];
+  } else {
+    if (!sessions.some(session => session.id === sessionId)) throw new Error('This session could not be found.');
+    next = sessions.map(session => session.id === sessionId
+      ? {...session, charter, environment: {...session.environment, ...application}} : session);
+  }
+  await chrome.storage.local.set({observatron_sessions: next});
+  sessions = next;
+  return next;
 }
 
 async function updateSavedTrafficRules(action, rules) {
@@ -295,6 +339,14 @@ function requestMethodHandler(request, sender, sendResponse){
     return true;
   }
 
+  if (request.method === 'startSession' || request.method === 'editSessionCharter') {
+    if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
+    const write = sessionWrite.then(() => saveSession(request));
+    sessionWrite = write.catch(() => {});
+    write.then(sessions => sendResponse({success: true, sessions}), error => sendResponse({error: error.message}));
+    return true;
+  }
+
   if (request.method === changeSavedTrafficRulesMethod) {
     if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') &&
         sender.url !== chrome.runtime.getURL('options/options_page.html')) return false;
@@ -357,7 +409,7 @@ function requestMethodHandler(request, sender, sendResponse){
     if (request.method === 'saveRegionRecording') {
         if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') ||
             typeof request.video !== 'string' || !request.video.startsWith(`blob:${chrome.runtime.getURL('')}`)) return false;
-        const filename = panelImageFilename(`region_recording_${nextNoteId()}`, 'webm');
+        const filename = outputFilename(`region_recording_${nextNoteId()}`, 'webm');
         downloadPanelFile({url: request.video, filename}).then(
             () => sendResponse({success: true, filename}), error => sendResponse({error: error.message})
         );
@@ -422,7 +474,7 @@ function requestMethodHandler(request, sender, sendResponse){
    }
 
     if (request.method === 'htmlCommentsFound') {
-      void handleHtmlComments(request.comments, request.url).catch(error => console.warn('Could not log HTML comments:', error.message));
+      void handleHtmlComments(request.comments, request.url, sender.tab.id).catch(error => console.warn('Could not log HTML comments:', error.message));
       return false;
     }
 
@@ -642,15 +694,24 @@ function getCurrentTab(){
 
 function commandHandler(command){
   if(command === "log-a-note"){
-    logANote();
+    void logANote().catch(error => console.warn(error.message));
   }else{
     console.log("unexpected command " + command);
   }
 }
 
-function logANote(){
-  // Open note taking page
-  chrome.tabs.create({url: chrome.runtime.getURL('sidepanel/sidepanel.html')});
+async function logANote(tab) {
+  const source = tab ?? await getCurrentTab();
+  const pageUrl = noteUrl(source?.url);
+  const editor = chrome.runtime.getURL('sidepanel/sidepanel.html');
+  const windowOptions = source?.windowId === undefined ? {} : {windowId: source.windowId};
+  if (!pageUrl) return chrome.tabs.create({url: editor, ...windowOptions});
+
+  // Save source context before the editor loads, keeping its message sender URL unchanged.
+  const noteTab = await chrome.tabs.create({url: 'about:blank', active: false, ...windowOptions});
+  const context = {pageUrl, ...await readNoteViewport(source.id, pageUrl)};
+  await chrome.storage.session.set({[noteLaunchPageKey(noteTab.id)]: context}).catch(error => console.warn(error.message));
+  return chrome.tabs.update(noteTab.id, {url: editor, active: true});
 }
 
 function nextNoteId() {
@@ -658,8 +719,8 @@ function nextNoteId() {
     return lastNoteId;
 }
 
-function saveNoteFromMessage(noteText, screenshots = [], noteId = nextNoteId(), source, locators = readNoteLocators(noteText),
-  recordings = []) {
+async function saveNoteFromMessage(noteText, {screenshots = [], noteId = nextNoteId(), source, locators = readNoteLocators(noteText),
+  recordings = [], output = currentOutput(), pageUrl, resourceUrl, metadata} = {}) {
 
   // is it a special note?
   // ? question
@@ -674,11 +735,16 @@ function saveNoteFromMessage(noteText, screenshots = [], noteId = nextNoteId(), 
    noteToLog.status = isClosableNoteType(noteToLog.type) ? 'open' : 'closed';
 
   noteToLog.screenshots = screenshots;
+  noteToLog.pageUrl = noteUrl(pageUrl) ?? storedNotePageUrl({locators});
+  const relatedUrl = noteUrl(resourceUrl);
+  if (relatedUrl) noteToLog.resourceUrl = relatedUrl;
+  Object.assign(noteToLog, noteMetadata(await metadata ?? {}));
+  if (output.session) noteToLog.sessionId = output.session.id;
   if (recordings.length) noteToLog.recordings = recordings;
   if (locators.length) noteToLog.locators = locators;
   if (source === 'monitor') noteToLog.source = 'monitor';
 
-  downloadAsLog(noteToLog.type+"_"+noteToLog.id, noteToLog);
+  downloadAsLog(noteToLog.type+"_"+noteToLog.id, noteToLog, undefined, output);
   return updateNotes(notes => notes.push(noteToLog));
 }
 
@@ -761,6 +827,7 @@ async function reviewBrokenAssets(tab, assetType, documentId, automatic = false)
         if (!result) throw new Error('Open or reload an HTTP or HTTPS page and try again.');
         if (result.url !== tab.url) throw new Error('The target page changed. Run the check again.');
         const {assets} = result;
+        Object.assign(report, await readNoteViewport(tab.id, tab.url));
         report.total = assets.length;
         if (canContinue() && report.total) await publish();
 
@@ -771,7 +838,7 @@ async function reviewBrokenAssets(tab, assetType, documentId, automatic = false)
             const {headStatus, getStatus, broken, delay} = await checkBrokenAsset(asset.url, assetType);
             if (!canContinue()) break;
             report.checked++;
-            if (broken) report.findings.push({...asset, headStatus, getStatus});
+            if (broken) report.findings.push({...asset, headStatus, getStatus, observedAt: new Date().toISOString()});
             if (report.checked < report.total) {
                 await publish();
                 await new Promise(resolve => setTimeout(resolve, delay));
@@ -856,11 +923,13 @@ async function checkAsset(url, timeoutMs = 10000) {
     return { headStatus, getStatus };
 }
 
-function createBrokenAssetNote(assetType, source, url, text, headStatus, getStatus) {
+async function createBrokenAssetNote(assetType, {source, url, text, tabId}, headStatus, getStatus) {
     console.log('Observatron: Asset is broken, creating note');
     const assetName = assetType.toLowerCase();
     const noteText = `! Broken ${assetName} found on ${source}\n- ${url}\n- "${text}"\n- HEAD status: ${headStatus}\n- GET status: ${getStatus}`;
-    return saveNoteFromMessage(noteText);
+    const observedAt = new Date().toISOString();
+    const metadata = {findingSource: `broken-${assetName}s`, observedAt, ...await readNoteViewport(tabId, source)};
+    return saveNoteFromMessage(noteText, {pageUrl: source, resourceUrl: url, metadata});
 }
 
 async function handleBrokenAssets(assets, assetType, tabId) {
@@ -922,7 +991,7 @@ async function processBrokenAssetQueue(assetType) {
     const {headStatus, getStatus, broken, delay} = await checkBrokenAsset(asset.url, assetType);
 
     if (broken && brokenAssetOutput(assetType) === 'notes' && isTabOnEngagedDomain(asset.source)) {
-        await createBrokenAssetNote(assetType, asset.source, asset.url, asset.text, headStatus, getStatus)
+        await createBrokenAssetNote(assetType, asset, headStatus, getStatus)
             .catch(error => console.warn('Could not log a broken resource:', error.message));
     } else {
         console.log('Observatron: Asset is OK');
@@ -939,8 +1008,9 @@ async function processBrokenAssetQueue(assetType) {
     setTimeout(() => processBrokenAssetQueue(assetType), delay);
 }
 
-async function handleHtmlComments(comments, url) {
+async function handleHtmlComments(comments, url, tabId) {
     if (!options.onPageLoadDetectHtmlComments || options.htmlCommentsOutput !== 'notes') return;
+    const observedAt = new Date().toISOString();
     // Load existing seen hashes
     const result = await chrome.storage.session.get(['htmlCommentHashes']);
     const seenHashes = new Set(result.htmlCommentHashes || []);
@@ -954,7 +1024,8 @@ async function handleHtmlComments(comments, url) {
     // Save all new comments in a single note
     if (comments.length > 0) {
        const noteText = `@AutoNote HTML Comments (${comments.length}) found at URL ${url} :\n\n- ${comments.join('\n- ')}`;
-       await saveNoteFromMessage(noteText);
+       const metadata = {findingSource: 'html-comments', observedAt, ...await readNoteViewport(tabId, url)};
+       await saveNoteFromMessage(noteText, {pageUrl: url, metadata});
     }
 
     // Save updated hashes
@@ -974,7 +1045,7 @@ function scanHtmlCommentsForNotes(tab, documentId) {
             method: 'scanHtmlComments', detectEnabled: true, seenHashes: htmlCommentHashes, returnResult: true
         }, documentId ? {documentId} : {frameId: 0});
         if (isCurrent() && result?.url === tab.url && isTabOnEngagedDomain(tab.url)) {
-            await handleHtmlComments(result.comments, result.url);
+            await handleHtmlComments(result.comments, result.url, tab.id);
         }
     });
 }
@@ -1022,6 +1093,10 @@ async function runPageLoadReport(tab, key, pending, enabled, run) {
         await chrome.storage.session.set({[key]: {url: tab.url, running: true}});
         if (!isCurrent()) return;
         const report = isEnabled() ? await run() : undefined;
+        if (report?.url === tab.url) {
+            report.observedAt ??= new Date().toISOString();
+            if (!report.viewport) Object.assign(report, await readNoteViewport(tab.id, tab.url));
+        }
         if (!isCurrent()) return;
         if (!isEnabled()) {
             await chrome.storage.session.remove(key);
@@ -1038,7 +1113,7 @@ async function runPageLoadReport(tab, key, pending, enabled, run) {
     }
 }
 
-function logAccessibilityAutoNote({url, violations, needsReview}) {
+function logAccessibilityAutoNote({url, violations, needsReview, observedAt, viewport, zoom}) {
     if (!violations.length && !needsReview.length) return;
     const findings = [`@AutoNote Axe Accessibility Review`, `Page: ${url}`];
     for (const [label, rules] of [['Issues', violations], ['Needs Manual Review', needsReview]]) {
@@ -1052,7 +1127,7 @@ function logAccessibilityAutoNote({url, violations, needsReview}) {
             }
         }
     }
-    return saveNoteFromMessage(findings.join('\n'));
+    return saveNoteFromMessage(findings.join('\n'), {pageUrl: url, metadata: {findingSource: 'axe', observedAt, viewport, zoom}});
 }
 
 function logEvent(event) {
@@ -1069,7 +1144,7 @@ async function saveComments(tab) {
 }
 
 
-function saveAsMhtml(anId){
+function saveAsMhtml(anId, output = currentOutput()){
 
   if(anId === undefined){
       getCurrentTab().then(function(tab){
@@ -1079,7 +1154,7 @@ function saveAsMhtml(anId){
             console.warn("MHTML generation failed:", chrome.runtime.lastError.message);
             return;
           }
-          downloadMHTML(mhtmlData);
+          downloadMHTML(mhtmlData, output);
         });
       });
   }
@@ -1089,14 +1164,14 @@ function saveAsMhtml(anId){
           console.warn("MHTML generation failed:", chrome.runtime.lastError.message);
           return;
         }
-        downloadMHTML(mhtmlData);
+        downloadMHTML(mhtmlData, output);
       });
   }
 }
 
-function downloadMHTML(mhtmlData){
+function downloadMHTML(mhtmlData, output){
 
-  var downloadFileName = getFileName(options.filepath, options.fileprefix, "mhtmldata", "mhtml", options.sessionName, options.folderStructure);
+  const downloadFileName = outputFilename('mhtmldata', 'mhtml', output);
 
   // Check if mhtmlData is valid
   if (!mhtmlData || !(mhtmlData instanceof Blob)) {
@@ -1133,7 +1208,7 @@ async function downloadPostForm(details) {
   downloadAsLog('form_post', {url: details.url, method: details.method, formData: details.requestBody.formData});
 }
 
-function downloadAsLog(fileNameAppend, objectToWrite, attribute){
+function downloadAsLog(fileNameAppend, objectToWrite, attribute, output){
 
   // https://developer.mozilla.org/en-US/docs/Web/API/Blob
 
@@ -1155,7 +1230,7 @@ function downloadAsLog(fileNameAppend, objectToWrite, attribute){
   var jsonString = JSON.stringify(outputObject);
   var dataURL = 'data:application/json;charset=utf-8,' + encodeURIComponent(jsonString);
 
-  var downloadFileName = getFileName(options.filepath, options.fileprefix, fileNameAppend, "json", options.sessionName, options.folderStructure);
+  const downloadFileName = outputFilename(fileNameAppend, 'json', output);
 
   chrome.downloads.download(
         {
@@ -1226,7 +1301,7 @@ async function capturePanelTab(tabId, pageUrl, format, {prepare, verify} = {}) {
   }
 }
 
-async function captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion) {
+async function captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion, output) {
   const {id, documentId, rect, viewport} = selection || {};
   if (!id || !documentId || !rect || !viewport) throw new Error('Select a region in the current page first.');
   const target = {tabId, documentIds: [documentId]};
@@ -1252,7 +1327,7 @@ async function captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion
   if (!downloadRegion) return {image, width: pixels.width, height: pixels.height};
 
   const timestamp = new Date().toISOString();
-  const filename = panelImageFilename(`region_screenshot_${nextNoteId()}`, 'png');
+  const filename = outputFilename(`region_screenshot_${nextNoteId()}`, 'png', output);
   await downloadPanelFile({url: image, filename});
   const event = {eventType: 'regionScreenshot', url: pageUrl, timestamp, rect, pixels, screenshot: filename};
   const json = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(event))}`;
@@ -1302,30 +1377,37 @@ async function captureSelectedElement(tabId, pageUrl, element) {
   return cropped;
 }
 
-function panelImageFilename(name, extension) {
-  return getFileName(options.filepath, options.fileprefix, name, extension, options.sessionName, options.folderStructure);
+function currentOutput() {
+  const {filepath, fileprefix, folderStructure, sessionName} = options;
+  return {filepath, fileprefix, folderStructure, sessionName, session: sessions.at(-1)};
 }
 
-function panelScreenshotAsset({dataUrl, tab}, suffix = '') {
+function outputFilename(name, extension, {filepath, fileprefix, folderStructure, sessionName, session} = currentOutput()) {
+  return getFileName(filepath, fileprefix, name, extension, session?.name ?? sessionName, folderStructure, session?.startDate);
+}
+
+function panelScreenshotAsset({dataUrl, tab}, suffix, output) {
   const dimensions = tab.width && tab.height ? '-' + tab.width + 'x' + tab.height : '';
-  return {url: dataUrl, filename: panelImageFilename('screenshot' + dimensions + suffix, 'jpg')};
+  return {url: dataUrl, filename: outputFilename('screenshot' + dimensions + suffix, 'jpg', output)};
 }
 
 async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot,
-  element, source, selection, downloadRegion, regionAttachments = [], captureLocatorScreenshots, locatorFindings, recordings}) {
-  if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true);
+  element, source, selection, downloadRegion, regionAttachments = [], captureLocatorScreenshots, locatorFindings, recordings,
+  notePageUrl = pageUrl, noteResourceUrl, metadata}) {
+  const output = currentOutput();
+  if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true, output);
   if (method === 'savePage') {
     await requireObservedPanelTab(tabId, pageUrl);
-    saveAsMhtml(tabId);
+    saveAsMhtml(tabId, output);
     return;
   }
   if (method === 'takeScreenshot') {
-    await chrome.downloads.download(panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg')));
+    await chrome.downloads.download(panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg'), '', output));
     return;
   }
   if (method === 'takeElementScreenshot' || method === 'capturePanelElementScreenshot') {
     const url = await captureSelectedElement(tabId, pageUrl, element);
-    await chrome.downloads.download({url, filename: panelImageFilename('element_screenshot', 'png')});
+    await chrome.downloads.download({url, filename: outputFilename('element_screenshot', 'png', output)});
     return;
   }
 
@@ -1344,12 +1426,12 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
   }
   if (capturePageScreenshot || withScreenshot) {
     await attachScreenshot('page', async () =>
-      panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg'), '_note_' + noteId));
+      panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg'), '_note_' + noteId, output));
   }
   if (withElementScreenshot || element) {
     await attachScreenshot('element', async () => ({
       url: await captureSelectedElement(tabId, pageUrl, element),
-      filename: panelImageFilename('element_screenshot_note_' + noteId, 'png')
+      filename: outputFilename('element_screenshot_note_' + noteId, 'png', output)
     }));
   }
   if (captureLocatorScreenshots) {
@@ -1364,7 +1446,7 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
         const url = await captureSelectedElement(tabId, pageUrl, {
           ...locator, elementUrl: pageUrl, finding: locatorFindings?.[formatNoteLocator(locator)]
         });
-        return {url, filename: panelImageFilename(`locator_screenshot_${index + 1}_note_${noteId}`, 'png')};
+        return {url, filename: outputFilename(`locator_screenshot_${index + 1}_note_${noteId}`, 'png', output)};
       }, downloadPanelFile);
     }
   }
@@ -1373,9 +1455,10 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
       if (typeof url !== 'string' || !url.startsWith(`blob:${chrome.runtime.getURL('')}`)) {
         throw new Error('The captured image is no longer in the draft.');
       }
-      return {url, filename: panelImageFilename(`region_screenshot_${index + 1}_note_${noteId}`, 'png')};
+      return {url, filename: outputFilename(`region_screenshot_${index + 1}_note_${noteId}`, 'png', output)};
     }, downloadPanelFile);
   }
-  await saveNoteFromMessage(noteText, screenshots, noteId, source, locators, recordings);
+  await saveNoteFromMessage(noteText, {screenshots, noteId, source, locators, recordings, output,
+    pageUrl: notePageUrl, resourceUrl: noteResourceUrl, metadata});
   return {attachmentErrors};
 }
