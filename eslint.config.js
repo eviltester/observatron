@@ -1,7 +1,7 @@
 import js from '@eslint/js'
 
 export default [
-  { ignores: ['chrome/vendor/axe-core/axe.min.js'] },
+  { ignores: ['chrome/vendor/axe-core/axe.min.js', 'chrome/vendor/page-audits/*.min.js'] },
   js.configs.recommended,
   {
     ignores: [

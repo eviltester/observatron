@@ -6,6 +6,8 @@ The side panel has page checks for broken links, broken images, HTML comments, a
 
 Use the **Report** tab to preview a testing session and export selected notes and evidence to Markdown or HTML. See [Session Reporting](#session-reporting).
 
+The **Monitors** tab also includes Core Web Vitals, resource size alerts, HTML validation, and ES Check for target browsers. See [Performance and Page Quality](#performance-and-page-quality).
+
 You can download this from the Chrome Store:
 
 - [The Observatron Chrome Store Page](https://chrome.google.com/webstore/detail/test-observer-the-observa/gdiemnbjpblghfbejnbohdnnmodbknoe)
@@ -172,6 +174,17 @@ In the note editor, select **Attach Region Screenshot** to capture one or more r
 - Select **Axe → Check Responsive** to run axe-core at 360, 768, and 1280 CSS pixels wide. The check temporarily resizes the current tab's viewport and restores it when the scan finishes. Use the **Viewport** picker to review confirmed issues and manual checks at each width. Expand a finding to see its selector and HTML, or add it to a note draft with the viewport width.
 
 In **Options → Reviews on page load**, enable a review for HTML comments, accessibility, broken links, or broken images to check pages as you browse an observed domain. Each defaults to populating its review section. A spinner appears on the review tab while the check runs, including in AutoNotes mode. Select **AutoNotes** to save findings automatically.
+
+## Performance and Page Quality
+
+- **Performance** shows Core Web Vitals, navigation timing and a resource list sortable by size or duration. Click **Measure Page** or enable **Measure performance on page load** under **Options → Performance and compatibility**. INP becomes available after a measured interaction. Observatron shows when measurement started after the document began loading.
+- **Resource size alerts** use the limits you set for images, JSON, JavaScript, CSS, fonts, media and other resources. Limits are in KiB. Leave a limit blank to disable that type of alert. The comparison uses the compressed response body size when Chrome exposes it. Resource sizes Chrome withholds appear as **Unknown**. Add a resource or alert to a note from its row.
+- **HTML Validation** runs bundled `html-validate` on the current rendered page. Expand a result to see its rule, line, column and markup snippet, or add it to a note.
+- **Compatibility → Run ES Check** reads the main page scripts Chrome makes available at the time of the scan, including available modules loaded as you interact with the page. In **Options → Performance and compatibility**, choose the oldest release you support from the dated browser dropdowns. Select **Skip this browser** to exclude it. Reports show potential issues, the affected versions and how many scripts were checked or skipped. Use the target browser to verify findings.
+
+The default compatibility targets are Chrome 132, Edge 132, Firefox 134, and Safari 18.3 on macOS and iOS. Observatron keeps your saved targets. Click **Use January 2025 defaults** to restore these five targets.
+
+Run `npm run build:page-audits` after updating the bundled page-check libraries or their entry points.
 
 ## Traffic Monitor
 

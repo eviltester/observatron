@@ -94,7 +94,8 @@ function storedNotePageUrl(note) {
 
 const findingSourceLabels = {
     axe: 'Axe', 'html-comments': 'HTML Comments', 'broken-links': 'Broken Links', 'broken-images': 'Broken Images',
-    traffic: 'Traffic', 'network-errors': 'Network Errors', console: 'Console'
+    traffic: 'Traffic', 'network-errors': 'Network Errors', console: 'Console', performance: 'Performance',
+    'html-validation': 'HTML Validation', compatibility: 'Browser Compatibility'
 };
 
 function noteMetadata({findingSource, observedAt, viewport, zoom} = {}) {

@@ -1,3 +1,8 @@
+const performanceResourceLabels = {image: 'Images', json: 'JSON', script: 'JavaScript', style: 'CSS',
+    font: 'Fonts', media: 'Media', other: 'Other resources'};
+const compatibilityBrowserLabels = {chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', safari: 'Safari', safari_ios: 'Safari on iOS'};
+const compatibility2025Baseline = {chrome: '132', edge: '132', firefox: '134', safari: '18.3', safari_ios: '18.3'};
+
 function Options(){
     // Set all default values from getDefaultOptions
     Object.assign(this, getDefaultOptions());
@@ -128,6 +133,9 @@ function getDefaultOptions() {
         htmlCommentsOutput: 'report',
         onPageLoadAccessibilityReview: false,
         accessibilityOutput: 'report',
+        onPageLoadPerformanceReview: false,
+        performanceResourceLimits: {},
+        compatibilityBrowserVersions: {...compatibility2025Baseline},
         autoConsoleLogging: false,
         autoTrafficMonitoring: false,
         autoNetworkErrors: false,
@@ -152,6 +160,13 @@ function getDefaultOptions() {
         scrolling_timeout_milliseconds: 500,
         resize_timeout_milliseconds: 500
     };
+}
+
+function compatibilityTargets(versions = {}) {
+    return Object.keys(compatibilityBrowserLabels).flatMap(name => {
+        const version = versions?.[name];
+        return typeof version === 'string' && /^[0-9]+(?:\.[0-9]+){0,2}$/.test(version) ? [{name, version}] : [];
+    });
 }
 
 function observedHostname(url) {

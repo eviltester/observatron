@@ -118,6 +118,23 @@ function buildOptionsUI(containerId) {
     buildNetworkIgnoreOptions(monitors);
     buildSavedTrafficRulesUI(monitors);
 
+    const pageAudits = addOptionsGroup(container, 'Performance and compatibility', `
+        <label><input type="checkbox" id="on-page-load-performance-review"> Measure performance on page load</label>
+        <h3>Resource size alerts</h3>
+        <p>Set a limit in KiB for each resource type. Leave it blank to disable that alert.</p>
+        ${Object.entries(performanceResourceLabels).map(([type, label]) => `
+            <label class="options-field">${label} (KiB) <input data-performance-limit="${type}" type="number" min="1" max="1048576" step="1"></label>`).join('')}
+        <h3>Minimum browser versions</h3>
+        <p>Choose the oldest release you support for each browser. Dates are stable release dates.</p>
+        ${Object.entries(compatibilityBrowserLabels).map(([browser, label]) => `
+            <label class="options-field">${label} <select data-compatibility-version="${browser}"></select></label>`).join('')}
+        <button type="button" id="use-compatibility-2025-baseline">Use January 2025 defaults</button>
+    `);
+    for (const select of pageAudits.querySelectorAll('[data-compatibility-version]')) populateCompatibilityReleases(select);
+    pageAudits.querySelector('#use-compatibility-2025-baseline').addEventListener('click', () => {
+        showCompatibilityVersions(compatibility2025Baseline);
+    });
+
     addOptionsGroup(container, 'Page event logging', `
         <label><input type="checkbox" id="onpostformsubmit"> Log POST form contents to a file</label>
         <label><input type="checkbox" id="onpagemutation"> Log page mutations</label>
@@ -326,6 +343,35 @@ function updateSidepanelAppearance() {
     if (sizeChanged) void refreshPanelTextZoom();
 }
 
+function populateCompatibilityReleases(select) {
+    select.add(new Option('Skip this browser', ''));
+    const formatter = new Intl.DateTimeFormat(undefined, {year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC'});
+    let group;
+    for (const [version, date] of compatibilityReleases[select.dataset.compatibilityVersion]) {
+        const year = date.slice(0, 4);
+        if (group?.label !== year) {
+            group = document.createElement('optgroup');
+            group.label = year;
+            select.append(group);
+        }
+        group.append(new Option(`${version} · ${formatter.format(new Date(date))}`, version));
+    }
+}
+
+function showCompatibilityVersions(versions) {
+    const saved = Object.fromEntries(compatibilityTargets(versions).map(({name, version}) => [name, version]));
+    for (const select of document.querySelectorAll('[data-compatibility-version]')) {
+        const value = saved[select.dataset.compatibilityVersion] ?? '';
+        select.querySelector('option[data-saved-version]')?.remove();
+        if (value && ![...select.options].some(option => option.value === value)) {
+            const option = new Option(`${value} · saved target`, value);
+            option.dataset.savedVersion = '';
+            select.insertBefore(option, select.querySelector('optgroup'));
+        }
+        select.value = value;
+    }
+}
+
 function readOptionsForm() {
     const newOptions = new Options();
     for (const select of document.querySelectorAll('#sidepanel-appearance select')) {
@@ -345,6 +391,12 @@ function readOptionsForm() {
     newOptions.setHtmlCommentsOutput(document.querySelector('input[name="html-comments-output"]:checked').value);
     newOptions.setOnPageLoadAccessibilityReview(document.getElementById('onpageloadaccessibilityreview').checked);
     newOptions.setAccessibilityOutput(document.querySelector('input[name="accessibility-output"]:checked').value);
+    newOptions.onPageLoadPerformanceReview = document.getElementById('on-page-load-performance-review').checked;
+    newOptions.performanceResourceLimits = Object.fromEntries([...document.querySelectorAll('[data-performance-limit]')]
+        .filter(input => input.value || !input.validity.valid)
+        .map(input => [input.dataset.performanceLimit, input.validity.valid ? input.valueAsNumber : null]));
+    newOptions.compatibilityBrowserVersions = Object.fromEntries([...document.querySelectorAll('[data-compatibility-version]')]
+        .filter(select => select.value).map(select => [select.dataset.compatibilityVersion, select.value]));
     newOptions.autoConsoleLogging = document.getElementById('auto-console-logging').checked;
     newOptions.autoTrafficMonitoring = document.getElementById('auto-traffic-monitoring').checked;
     newOptions.autoNetworkErrors = document.getElementById('auto-network-errors').checked;
@@ -379,7 +431,11 @@ function editedOptions() {
     const current = readOptionsForm();
     const edits = {};
     for (const key of Object.keys(getDefaultOptions())) {
-        if (key !== 'engaged' && current[key] !== optionsFormBaseline[key]) edits[key] = current[key];
+        if (key === 'engaged') continue;
+        const changed = ['performanceResourceLimits', 'compatibilityBrowserVersions'].includes(key)
+            ? JSON.stringify(current[key]) !== JSON.stringify(optionsFormBaseline[key])
+            : current[key] !== optionsFormBaseline[key];
+        if (changed) edits[key] = current[key];
     }
     return edits;
 }
@@ -396,6 +452,13 @@ async function saveOptions(edits = editedOptions()) {
     const status = document.getElementById('status');
     const focused = document.activeElement;
     clearTimeout(optionsStatusTimer);
+    const invalidAuditSetting = container.querySelector('[data-performance-limit]:invalid');
+    if (invalidAuditSetting) {
+        status.textContent = 'Enter a resource size limit of 1 to 1048576 KiB, or leave it blank.';
+        invalidAuditSetting.closest('details').open = true;
+        invalidAuditSetting.focus();
+        return false;
+    }
     if (edits.sidepanelTextScale === null) {
         if (document.getElementById('sidepanel-text-size').value === 'custom') {
             status.textContent = 'Enter a custom text size from 50% to 300%.';
@@ -471,6 +534,11 @@ function displayObservatronOptionsOnGUI(options){
     showReviewOutput('html-comments-output', options.htmlCommentsOutput, options.onPageLoadDetectHtmlComments);
     document.getElementById('onpageloadaccessibilityreview').checked = options.onPageLoadAccessibilityReview;
     showReviewOutput('accessibility-output', options.accessibilityOutput, options.onPageLoadAccessibilityReview);
+    document.getElementById('on-page-load-performance-review').checked = options.onPageLoadPerformanceReview;
+    for (const input of document.querySelectorAll('[data-performance-limit]')) {
+        input.value = options.performanceResourceLimits?.[input.dataset.performanceLimit] ?? '';
+    }
+    showCompatibilityVersions(options.compatibilityBrowserVersions);
     document.getElementById('auto-console-logging').checked = options.autoConsoleLogging;
     document.getElementById('auto-traffic-monitoring').checked = options.autoTrafficMonitoring;
     document.getElementById('auto-network-errors').checked = options.autoNetworkErrors;

@@ -26,9 +26,13 @@
   "options_page": "options/options_page.html",
   "side_panel": {"default_path": "sidepanel/sidepanel.html"},
   "devtools_page": "devtools/devtools.html",
+  "sandbox": {"pages": ["sandbox/html-validation.html"]},
+  "content_security_policy": {
+    "sandbox": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval';"
+  },
   "content_scripts": [
     {
-      "js": ["javascript/observatron_options.js", "javascript/page_dom_event_messages.js"],
+      "js": ["javascript/observatron_options.js", "javascript/page_dom_event_messages.js", "vendor/page-audits/web-vitals.min.js", "javascript/page_performance.js"],
       "run_at": "document_start",
       "matches": ["http://*/*", "https://*/*"]
     },

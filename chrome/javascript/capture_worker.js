@@ -187,6 +187,63 @@ async function disconnectCaptureDebugger(session) {
     await chrome.debugger.detach({tabId: session.tabId}).catch(() => {});
 }
 
+async function readCompatibilityScripts(tabId, pageUrl) {
+    let result;
+    await queueCaptureAction(tabId, async session => {
+        await requireObservedPanelTab(tabId, pageUrl);
+        const frame = await chrome.webNavigation.getFrame({tabId, frameId: 0});
+        const ownsConnection = !session.targets;
+        const targets = await connectCaptureDebugger(session);
+        const root = targets.get('');
+        const parsed = new Map();
+        let rootFrameId;
+        let enabled = false;
+        const collect = (source, method, params) => {
+            if (source.tabId !== tabId || source.sessionId || method !== 'Debugger.scriptParsed') return;
+            const context = params.executionContextAuxData;
+            if (context?.isDefault && context.frameId === rootFrameId && /^https?:\/\//i.test(params.url) &&
+                !params.hasSourceURL && !params.isLiveEdit && params.scriptLanguage !== 'WebAssembly') parsed.set(params.scriptId, params);
+        };
+        chrome.debugger.onEvent.addListener(collect);
+        try {
+            const tree = await chrome.debugger.sendCommand(root, 'Page.getFrameTree');
+            rootFrameId = tree.frameTree.frame.id;
+            await chrome.debugger.sendCommand(root, 'Debugger.enable');
+            enabled = true;
+            const scripts = [];
+            let skipped = 0;
+            let characters = 0;
+            const maxCharacters = 12 * 1024 * 1024;
+            for (const {scriptId, url, isModule, startLine, length} of parsed.values()) {
+                if (scripts.length >= 120 || characters + length > maxCharacters) {
+                    skipped++;
+                    continue;
+                }
+                const {scriptSource} = await sendCaptureCommand(root, 'Debugger.getScriptSource', {scriptId}) ?? {};
+                if (typeof scriptSource !== 'string' || characters + scriptSource.length > maxCharacters) {
+                    skipped++;
+                    continue;
+                }
+                characters += scriptSource.length;
+                scripts.push({url, isModule, line: startLine ? startLine + 1 : undefined, code: scriptSource});
+            }
+            await requireObservedPanelTab(tabId, pageUrl);
+            const current = await chrome.webNavigation.getFrame({tabId, frameId: 0});
+            if (current?.documentId !== frame?.documentId || session.targets !== targets) {
+                throw new Error('The target page changed or Chrome ended capture. Run the check again.');
+            }
+            result = {scripts, skipped, documentId: frame?.documentId};
+        } finally {
+            chrome.debugger.onEvent.removeListener(collect);
+            if (session.targets === targets) {
+                if (enabled) await sendCaptureCommand(root, 'Debugger.disable');
+                if (ownsConnection && session.targets === targets) await disconnectCaptureDebugger(session);
+            }
+        }
+    });
+    return result;
+}
+
 function capturePageAllowed(session) {
     return session.pageAllowed === true;
 }

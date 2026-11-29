@@ -340,7 +340,7 @@ describe('Traffic Monitor', () => {
     expect(monitor.monitorDisclosure.open).toBe(false)
     expect(monitor.trafficSummaryBadge.hidden).toBe(true)
     expect(monitor.monitorDisclosure.querySelector('summary').textContent.replace(/\s+/g, ' ').trim())
-      .toBe('Monitors - Axe, HTML Comments, Links, Images, Traffic, Network Errors, Console')
+      .toBe('Monitors - Axe, HTML Comments, Links, Images, Performance, HTML Validation, Compatibility, Traffic, Network Errors, Console')
 
     const colors = []
     for (let index = 1; index <= 7; index++) {

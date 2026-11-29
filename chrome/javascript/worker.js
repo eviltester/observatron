@@ -103,7 +103,9 @@ chrome.webNavigation.onBeforeNavigate.addListener(({tabId, frameId, url}) => {
   if (frameId === 0) updateCapturePage(tabId, url);
 });
 chrome.webNavigation.onCommitted.addListener(({tabId, frameId, url}) => {
-  if (frameId === 0) updateCapturePage(tabId, url);
+  if (frameId !== 0) return;
+  updateCapturePage(tabId, url);
+  void chrome.storage.session.remove([performanceReportKey(tabId), htmlValidationReportKey(tabId), compatibilityReportKey(tabId)]).catch(() => {});
 });
 chrome.webNavigation.onErrorOccurred.addListener(({tabId, frameId}) => {
   if (frameId === 0 && captureSessions.has(tabId)) {
@@ -132,7 +134,8 @@ chrome.tabs.onRemoved.addListener(tabId => {
   pendingAccessibilityReviews.delete(tabId);
   const assetKeys = Object.keys(brokenAssetOptions).map(type => brokenAssetReportKey(tabId, type));
   for (const key of assetKeys) pendingBrokenAssetReviews.delete(key);
-  const reviewKeys = [htmlCommentsReportKey(tabId), accessibilityReportKey(tabId)];
+  const reviewKeys = [htmlCommentsReportKey(tabId), accessibilityReportKey(tabId), performanceReportKey(tabId),
+    htmlValidationReportKey(tabId), compatibilityReportKey(tabId)];
   const noteKeys = reviewKeys.map(reviewNotesActivityKey);
   for (const key of noteKeys) pendingReviewNotes.delete(key);
   Promise.allSettled([hudReads.get(tabId)]).then(() => chrome.storage.session.remove([
@@ -292,6 +295,26 @@ function notifyEngagementChanged(){
 // useful info
 //https://stackoverflow.com/questions/13141072/how-to-get-notified-on-window-resize-in-chrome-browser
 function requestMethodHandler(request, sender, sendResponse){
+
+  if (request.method === 'publishPerformanceReport') {
+    if (!isHudPage(sender) || request.report?.url !== sender.url) return false;
+    const {id: tabId} = sender.tab;
+    requireObservedPanelTab(tabId, sender.url).then(async () => {
+      const frame = await chrome.webNavigation.getFrame({tabId, frameId: 0});
+      if (frame?.documentId !== sender.documentId) return;
+      await chrome.storage.session.set({[performanceReportKey(tabId)]: request.report});
+    }).then(() => sendResponse({success: true}), () => sendResponse({success: false}));
+    return true;
+  }
+
+  if (request.method === 'readCompatibilityScripts') {
+    if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
+    const {tabId, pageUrl} = request;
+    requireObservedPanelTab(tabId, pageUrl).then(() => readCompatibilityScripts(tabId, pageUrl)).then(
+      report => sendResponse({success: true, report}), error => sendResponse({error: error.message})
+    );
+    return true;
+  }
 
   if (request.method === 'getObservatronHud' || request.method === 'closeObservatronHud') {
     if (!isHudPage(sender)) return false;

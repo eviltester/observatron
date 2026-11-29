@@ -141,6 +141,9 @@
         <span data-monitor-summary="html-comments-review">HTML Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
         <span data-monitor-summary="broken-links-review">Links<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
         <span data-monitor-summary="broken-images-review">Images<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
+        <span data-monitor-summary="performance-review">Performance<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
+        <span data-monitor-summary="html-validation-review">HTML Validation<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
+        <span data-monitor-summary="compatibility-review">Compatibility<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></span>,
         <span data-monitor-summary="traffic-monitor">Traffic<span class="monitor-badge" hidden></span></span>,
         <span data-monitor-summary="network-errors-monitor">Network Errors<span class="monitor-badge" hidden></span></span>,
         <span data-monitor-summary="console-monitor">Console<span class="monitor-badge" hidden></span></span>
@@ -153,6 +156,9 @@
         <button id="html-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="html-comments-review" tabindex="-1">Comments<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="links-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="broken-links-review" tabindex="-1">Links<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="images-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="broken-images-review" tabindex="-1">Images<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        <button id="performance-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="performance-review" tabindex="-1">Performance<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        <button id="html-validation-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="html-validation-review" tabindex="-1">HTML Validation<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
+        <button id="compatibility-monitor-tab" type="button" role="tab" aria-selected="false" aria-controls="compatibility-review" tabindex="-1">Compatibility<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         </div>
         <div class="monitor-tab-group" role="group" aria-label="Live monitors">
         <span class="monitor-tab-group-label" aria-hidden="true">Live</span>
@@ -210,6 +216,49 @@
             <thead><tr><th scope="col" class="report-status-column">Status</th><th scope="col">Image</th></tr></thead>
             <tbody></tbody>
         </table>
+    </section>
+
+    <section id="performance-review" role="tabpanel" aria-labelledby="performance-monitor-tab" tabindex="0" data-page-action hidden>
+        <div class="report-heading"><h2>Performance<span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2></div>
+        <button id="measure-page-performance" type="button">Measure Page</button>
+        <p id="page-performance-status" role="status"></p>
+        <div id="page-performance-results" hidden>
+            <h3>Core Web Vitals</h3>
+            <dl id="page-performance-vitals" class="performance-metrics"></dl>
+            <h3>Navigation timing</h3>
+            <dl id="page-performance-navigation" class="performance-metrics"></dl>
+            <h3>Resource size alerts</h3>
+            <p id="page-performance-alerts-status"></p>
+            <ul id="page-performance-alerts" class="page-audit-findings"></ul>
+            <details id="page-performance-resource-list">
+                <summary>Measured resources</summary>
+                <label>Order <select id="page-performance-order"><option value="size">Largest first</option><option value="duration">Slowest first</option></select></label>
+                <table class="report-table" aria-label="Measured resources">
+                    <thead><tr><th scope="col">Resource</th><th scope="col" class="report-status-column">Size</th><th scope="col" class="report-status-column">Time</th></tr></thead>
+                    <tbody id="page-performance-resources"></tbody>
+                </table>
+            </details>
+        </div>
+    </section>
+
+    <section id="html-validation-review" role="tabpanel" aria-labelledby="html-validation-monitor-tab" tabindex="0" data-page-action data-code-audit="html-validation" hidden>
+        <div class="report-heading">
+            <h2>HTML Validation<span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" type="button" data-clear-results disabled>Clear Results</button>
+        </div>
+        <button type="button" data-run-audit>Validate Rendered HTML</button>
+        <p role="status"></p>
+        <ul class="page-audit-findings" data-audit-findings></ul>
+    </section>
+
+    <section id="compatibility-review" role="tabpanel" aria-labelledby="compatibility-monitor-tab" tabindex="0" data-page-action data-code-audit="compatibility" hidden>
+        <div class="report-heading">
+            <h2>Browser Compatibility<span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></h2>
+            <button class="report-clear" type="button" data-clear-results disabled>Clear Results</button>
+        </div>
+        <button type="button" data-run-audit>Run ES Check</button>
+        <p role="status"></p>
+        <ul class="page-audit-findings" data-audit-findings></ul>
     </section>
 
     <section id="traffic-monitor" role="tabpanel" aria-labelledby="traffic-monitor-tab" tabindex="0" data-page-action hidden>
@@ -432,8 +481,11 @@
        <script src="accessibility.js"></script>
        <script src="html_comments.js"></script>
        <script src="resource_review.js"></script>
+       <script src="page_performance.js"></script>
+       <script src="code_audits.js"></script>
        <script src="../javascript/traffic_rules.js"></script>
        <script src="capture_monitors.js"></script>
+     <script src="../vendor/page-audits/compatibility-releases.js"></script>
      <script src="../options/options.js"></script>
 </body>
 </html>

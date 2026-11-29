@@ -1,4 +1,7 @@
 const htmlCommentsReportKey = tabId => `observatron-html-comments:${tabId}`;
+const performanceReportKey = tabId => `observatron-performance:${tabId}`;
+const htmlValidationReportKey = tabId => `observatron-html-validation:${tabId}`;
+const compatibilityReportKey = tabId => `observatron-compatibility:${tabId}`;
 const brokenAssetReportKey = (tabId, assetType) => `observatron-broken-${assetType.toLowerCase()}s:${tabId}`;
 const reviewNotesActivityKey = reportKey => `${reportKey}:notes`;
 const hudVisibilityKey = tabId => `observatron-hud:${tabId}`;

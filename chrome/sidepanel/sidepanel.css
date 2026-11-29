@@ -250,6 +250,12 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 .axe-rule-toggle[aria-expanded="true"]::before { content: '⌄'; }
 .axe-rule-toggle:hover:not(:disabled) { background: transparent; text-decoration: underline; }
 .report-table .axe-rule-evidence > td { padding: 0; }
+.performance-metrics { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-block: 4px 10px; }
+.performance-metrics :is(dt, dd) { padding: 3px 0; border-bottom: 1px solid var(--line); }
+.performance-metrics dd { margin: 0; text-align: end; }
+.page-audit-findings { list-style: none; padding: 0; }
+.page-audit-findings > li { border-block-start: 1px solid var(--line); padding-block: 4px; overflow-wrap: anywhere; }
+#page-performance-resources td { overflow-wrap: anywhere; }
 .axe-evidence { padding: 6px 8px; background: var(--toolbar); border-inline-start: 2px solid var(--control); }
 .axe-evidence > p:first-child { margin-block-start: 0; }
 .axe-elements { list-style: none; padding: 0; margin-block-end: 0; }
