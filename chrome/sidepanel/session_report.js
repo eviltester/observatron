@@ -24,7 +24,8 @@ function updateReportView() {
     if (reportPanel.hidden) return;
     const previous = reportSession.value;
     const sessions = knownSessions.slice().reverse();
-    reportSession.replaceChildren(...sessions.map(session => new Option(`${session.name} · ${session.startDate}`, session.id)));
+    reportSession.replaceChildren(...sessions.map((session, index) =>
+        new Option(`${session.name} · ${session.startDate}${index === 0 ? ' · Active' : ''}`, session.id)));
     const savedIds = new Set(sessions.map(session => session.id));
     if (allNotes.some(note => !savedIds.has(note.sessionId))) {
         reportSession.add(new Option('Notes without a saved session', ''));
@@ -110,7 +111,7 @@ function previewSessionReport() {
         reportScreenshotRequest = {key, urls: new Map()};
         void loadReportScreenshots(reportScreenshotRequest, screenshots, session);
     }
-    reportPreview.replaceChildren(renderReportArticle(report));
+    reportPreview.replaceChildren(renderReportArticle(report, {linkNotes: true}));
 }
 
 function buildSessionReport(session, notes, outcome) {
@@ -123,10 +124,11 @@ function buildSessionReport(session, notes, outcome) {
             counts.set(label, (counts.get(label) ?? 0) + 1);
         }
         return {
+            noteId: note.id,
             label: reportNoteLabel(note), text: note.text,
-            fields: [note.timestamp && `Saved at: ${note.timestamp}`, ...noteMetadataLines(note)].filter(Boolean),
+            fields: [['Saved at', note.timestamp], ...noteMetadataFields(note)].filter(([, value]) => value),
             urls: [['Page', storedNotePageUrl(note)], ['Resource', noteUrl(note.resourceUrl)]].filter(([, url]) => url),
-            closingNote: note.closingNote,
+            closingNote: note.closingNote, recentActivity: note.recentActivity,
             screenshots: reportEvidencePaths(note.screenshots),
             recordings: reportEvidencePaths(note.recordings)
         };
@@ -142,7 +144,7 @@ function reportEvidencePaths(items) {
     return Array.isArray(items) ? items.filter(path => typeof path === 'string' && path.trim()) : [];
 }
 
-function renderReportArticle(report, folder) {
+function renderReportArticle(report, {folder, linkNotes = false} = {}) {
     const article = document.createElement('article');
     article.className = 'session-report';
     function append(parent, tag, text, className) {
@@ -161,13 +163,11 @@ function renderReportArticle(report, folder) {
         if (url) append(parent, 'a', label).href = url;
         else parent.append(label);
     }
-    function fields(parent, lines) {
-        if (!lines.length) return;
-        const container = append(parent, 'div', '', 'report-fields');
-        for (const line of lines) append(container, 'div', line);
-    }
     append(article, 'h1', report.title);
-    fields(article, report.details);
+    if (report.details.length) {
+        const details = append(article, 'div', '', 'report-fields');
+        for (const line of report.details) append(details, 'div', line);
+    }
     if (report.charter) append(section('Charter'), 'p', report.charter, 'report-prose');
     if (report.outcome) append(section('Outcome'), 'p', report.outcome, 'report-prose');
     if (report.pages.length) {
@@ -184,11 +184,23 @@ function renderReportArticle(report, folder) {
         const entry = append(notes, 'div', '', 'report-finding');
         append(entry, 'h3', finding.label);
         append(entry, 'p', finding.text, 'report-prose');
-        fields(entry, finding.fields);
+        if (finding.fields.length) {
+            const fields = append(entry, 'div', '', 'report-fields');
+            for (const [label, value] of finding.fields) {
+                const row = append(fields, 'div', `${label}: `);
+                const isNoteDate = label === 'Saved at' || label === 'Observed at';
+                row.append(linkNotes && isNoteDate && finding.noteId != null ? savedNoteLink(finding.noteId, value) : value);
+            }
+        }
         for (const [label, url] of finding.urls) {
             link(append(entry, 'div', `${label}: `), url, reportWebUrl(url));
         }
         if (finding.closingNote) append(entry, 'p', `Closing note: ${finding.closingNote}`, 'report-prose');
+        const activity = renderRecentActivity(finding.recentActivity);
+        if (activity) {
+            activity.open = folder !== undefined;
+            entry.append(activity);
+        }
         for (const path of finding.screenshots) {
             const filename = reportPathParts(path).at(-1) || path;
             const url = folder === undefined ? reportScreenshotRequest?.urls.get(path) : reportEvidenceLink(path, folder);
@@ -399,11 +411,13 @@ function reportMarkdown(report, folder) {
     for (const finding of report.findings) {
         lines.push(`### ${escape(finding.label)}`, '', escape(finding.text), '');
         const fields = [
-            ...finding.fields.map(escape),
+            ...finding.fields.map(([label, value]) => escape(`${label}: ${value}`)),
             ...finding.urls.map(([label, url]) => `${label}: ${link(url, reportWebUrl(url))}`)
         ];
         if (fields.length) lines.push(...fields.map(line => `- ${line}`), '');
         if (finding.closingNote) lines.push(`Closing note: ${escape(finding.closingNote)}`, '');
+        const recent = recentActivityLines(finding.recentActivity);
+        if (recent.length) lines.push('#### Recent activity', '', ...recent.map(line => `- ${escape(line)}`), '');
         for (const path of finding.screenshots) {
             const filename = reportPathParts(path).at(-1) || path;
             const url = reportEvidenceLink(path, folder);
@@ -436,10 +450,11 @@ function reportHtml(report, folder) {
         .report-screenshot { margin: 1rem 0; }
         .report-screenshot img { display: block; max-width: 100%; height: auto; }
         .report-screenshot figcaption { color: GrayText; }
+        .recent-note-activity pre { white-space: pre-wrap; overflow-wrap: anywhere; }
         @media print { body { max-width: none; padding: 0; } h2, h3 { break-after: avoid; } }
     `;
     html.head.append(style);
-    html.body.append(renderReportArticle(report, folder));
+    html.body.append(renderReportArticle(report, {folder}));
     return '<!doctype html>\n' + html.documentElement.outerHTML;
 }
 

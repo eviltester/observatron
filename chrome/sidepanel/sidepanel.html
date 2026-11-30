@@ -17,6 +17,7 @@
     <div id="sidepanel-tabs" role="tablist" aria-label="Observatron sidebar">
         <button id="observatron-tab" type="button" role="tab" aria-selected="true" aria-controls="observatron-panel">Observatron</button>
         <button id="notes-tab" type="button" role="tab" aria-selected="false" aria-controls="notes-panel" tabindex="-1">Notes</button>
+        <button id="actions-history-tab" type="button" role="tab" aria-selected="false" aria-controls="actions-history-panel" tabindex="-1">Actions History</button>
         <button id="tools-tab" type="button" role="tab" aria-selected="false" aria-controls="tools-panel" tabindex="-1">Tools</button>
         <button id="monitors-tab" type="button" role="tab" aria-selected="false" aria-controls="monitors-panel" tabindex="-1">Monitors<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="report-tab" type="button" role="tab" aria-selected="false" aria-controls="report-panel" tabindex="-1">Report</button>
@@ -50,9 +51,12 @@
     <div id="observatron-panel" role="tabpanel" aria-labelledby="observatron-tab" tabindex="0">
     <div class="session-section" data-focused-panel="notes-panel">
         <div id="sessionDisplay">
-            <strong>Session:</strong> <span id="sessionPath">observatron/YYYY/MM/DD/</span>
-            <button id="editSessionName" type="button">Edit</button>
-            <button id="newSession" type="button">New Session</button>
+            <div class="control-row">
+                <strong id="session-state" role="status"></strong>
+                <button id="editSessionName" type="button">Edit</button>
+                <button id="newSession" type="button">New Session</button>
+            </div>
+            <p class="session-folder">Folder <code id="sessionPath"></code></p>
             <details id="sessionCharterDisplay" hidden>
                 <summary>Session details</summary>
                 <p id="sessionCharterText"></p>
@@ -297,7 +301,7 @@
             <h2>Network Errors (<span class="capture-count">0 errors</span>)</h2>
             <button class="report-clear" id="clear-network-errors-results" type="button" disabled>Clear Results</button>
         </div>
-        <p>Collect HTTP 4xx and 5xx responses and failed network requests from this tab.</p>
+        <p>Collect HTTP 4xx and 5xx responses, failed requests, and completed requests over the slow request limit in Options.</p>
         <details>
             <summary>Ignore URLs</summary>
             <label for="network-errors-ignored-urls">Session-only URL patterns (one per line)</label>
@@ -306,7 +310,7 @@
         </details>
         <button id="toggle-network-errors-monitor" type="button" disabled>Start Monitoring</button>
         <p id="network-errors-status" role="status"></p>
-        <table class="report-table" aria-label="Network errors">
+        <table class="report-table" aria-label="Network errors and slow requests">
             <thead><tr><th scope="col" class="report-status-column">Status</th><th scope="col">Request</th></tr></thead>
             <tbody id="network-errors-results"></tbody>
         </table>
@@ -351,7 +355,8 @@
                 <div id="note-draft-urls" class="note-urls" hidden></div>
                 <p id="note-format">Format: (? question, ! bug, - todo, @customtype)</p>
                 <textarea id="noteText" aria-labelledby="note-editor-heading" aria-describedby="note-format" placeholder="Enter your note here..."></textarea>
-                <div class="note-attachment-options" data-page-action>
+                <fieldset class="note-attachment-options" data-page-action>
+                    <legend>Screenshots</legend>
                     <label><input type="checkbox" id="withScreenshot"> Include screenshot</label>
                     <label><input type="checkbox" id="withElementScreenshot"> Include element screenshot</label>
                     <label id="note-screenshot-source-setting" hidden>
@@ -365,9 +370,33 @@
                         <label><input type="checkbox" id="withLocatorScreenshots"> Include element screenshots from note locators</label>
                     </div>
                     <div><button id="attach-region-screenshot" type="button">Attach Region Screenshot</button></div>
-                </div>
+                </fieldset>
                 <ul id="note-region-attachments" aria-label="Captured regions" hidden></ul>
                 <ul id="note-recording-attachments" class="note-recordings" aria-label="Attached recordings" hidden></ul>
+                <div class="note-recent-activity">
+                    <label><input id="note-include-activity" type="checkbox" aria-controls="note-activity-settings"> Add recent activity</label>
+                    <div id="note-activity-settings" hidden>
+                        <fieldset>
+                            <legend>How much activity</legend>
+                            <div class="control-row">
+                                <label><input type="radio" name="note-activity-mode" value="events" checked> Number of events</label>
+                                <input id="note-activity-events" type="number" min="1" step="1" value="50" aria-label="Event count">
+                            </div>
+                            <div class="control-row">
+                                <label><input type="radio" name="note-activity-mode" value="time"> Time range</label>
+                                <input id="note-activity-minutes" type="number" min="0" step="any" value="3" aria-label="Time range in minutes"> minutes
+                            </div>
+                        </fieldset>
+                        <fieldset>
+                            <legend>Activity to include</legend>
+                            <label><input type="checkbox" name="note-activity-source" value="user" checked> User events</label>
+                            <label><input type="checkbox" name="note-activity-source" value="traffic"> Traffic matches</label>
+                            <label><input type="checkbox" name="note-activity-source" value="network-errors"> Network errors and slow requests</label>
+                            <label><input type="checkbox" name="note-activity-source" value="console"> Console and JavaScript messages</label>
+                        </fieldset>
+                        <p>Uses activity already captured across observed tabs.</p>
+                    </div>
+                </div>
                 <div class="note-editor-footer" data-action-group>
                     <button id="cancelNote" type="button">Cancel</button>
                     <button id="saveNote" class="primary-action" type="button">Save Note</button>
@@ -431,7 +460,161 @@
     </div>
 
     <div id="notes-panel" role="tabpanel" aria-labelledby="notes-tab" tabindex="0" hidden></div>
-    <div id="tools-panel" role="tabpanel" aria-labelledby="tools-tab" tabindex="0" hidden></div>
+    <div id="actions-history-panel" role="tabpanel" aria-labelledby="actions-history-tab" tabindex="0" hidden>
+        <p id="actions-history-empty">Loading actions across observed tabs…</p>
+        <div id="actions-history-pagination" hidden>
+            <button id="actions-history-newer" type="button">Newer</button>
+            <span id="actions-history-range"></span>
+            <button id="actions-history-older" type="button">Older</button>
+        </div>
+        <ol id="actions-history-list" aria-label="Recent page actions"></ol>
+    </div>
+    <div id="tools-panel" role="tabpanel" aria-labelledby="tools-tab" tabindex="0" hidden>
+        <details class="observatron-section devtools-reference" open>
+            <summary>DevTools testing reference</summary>
+            <div class="section-content">
+                <ol class="devtools-steps">
+                    <li><strong>Open DevTools</strong> from the web page with <kbd>F12</kbd> or <kbd>Ctrl+Shift+I</kbd> on Windows and Linux,
+                        or <kbd>Cmd+Option+I</kbd> on Mac. You can also right-click the page and choose <strong>Inspect</strong>.</li>
+                    <li><strong>Open the Command Menu</strong> for a command below. Click inside DevTools first, then press <kbd>Ctrl+Shift+P</kbd>
+                        or <kbd>Cmd+Shift+P</kbd> on Mac. You can also choose <strong>Run command</strong> from the DevTools three-dot menu.</li>
+                </ol>
+                <p><a href="https://developer.chrome.com/docs/devtools/shortcuts" target="_blank" rel="noopener noreferrer">Chrome DevTools shortcuts</a></p>
+
+                <h2>Site data</h2>
+                <ul>
+                    <li>
+                        <strong>Cookies</strong> lets you view, edit, and delete cookies to test login, consent, and preferences.
+                        <ol class="devtools-steps">
+                            <li>Open <b>Application</b>.</li>
+                            <li>In the left navigation, under <b>Storage</b>, expand <b>Cookies</b>.</li>
+                            <li>Select the site's origin.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/application/cookies/" target="_blank" rel="noopener noreferrer">Cookies guide</a>
+                    </li>
+                    <li>
+                        <strong>Local and session storage</strong> show data the app keeps in the browser, such as preferences or drafts.
+                        <ol class="devtools-steps">
+                            <li>Open <b>Application</b>.</li>
+                            <li>Under <b>Storage</b>, expand <b>Local Storage</b> or <b>Session Storage</b> and select the origin.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/storage/localstorage" target="_blank" rel="noopener noreferrer">Storage guide</a>
+                    </li>
+                    <li>
+                        <strong>Service workers</strong> help you check whether a service worker is serving cached content.
+                        <ol class="devtools-steps">
+                            <li>Open <b>Application → Service Workers</b>.</li>
+                            <li>Enable <b>Bypass for network</b> and reload to see how the page loads without the worker.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/progressive-web-apps#service-workers" target="_blank" rel="noopener noreferrer">Service worker guide</a>
+                    </li>
+                </ul>
+
+                <h2>Network and failures</h2>
+                <ul>
+                    <li>
+                        <strong>Request inspection</strong> shows status, headers, payloads, responses, and timing.
+                        <ol class="devtools-steps">
+                            <li>Open <b>Network</b>. Turn on <b>Preserve log</b> to keep requests across navigations.</li>
+                            <li>Reproduce the action and select a request. In <b>Network</b>, use <kbd>Ctrl+E</kbd> or <kbd>Cmd+E</kbd> on Mac to start or stop recording.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/network/" target="_blank" rel="noopener noreferrer">Network guide</a>
+                    </li>
+                    <li>
+                        <strong>Slow or offline connections</strong> let you test loading indicators, retries, and recovery.
+                        <ol class="devtools-steps">
+                            <li>In <b>Network</b>, open the <b>Throttling</b> menu and select a slow preset or <b>Offline</b>.</li>
+                            <li>Repeat the action, then switch back to <b>No throttling</b>.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/network/reference/#offline" target="_blank" rel="noopener noreferrer">Throttling guide</a>
+                    </li>
+                    <li>
+                        <strong>Request blocking</strong> shows what happens when a specific image, script, or API request fails to load.
+                        <ol class="devtools-steps">
+                            <li>In <b>Network</b>, right-click a request and choose <b>Block request</b>.</li>
+                            <li>Repeat the action, then disable the rule in the drawer.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/request-conditions" target="_blank" rel="noopener noreferrer">Request conditions guide</a>
+                    </li>
+                    <li>
+                        <strong>Local Overrides</strong> lets you try a different response body locally, such as an empty result set.
+                        <ol class="devtools-steps">
+                            <li>In <b>Network</b>, right-click a request and choose <b>Override content</b>.</li>
+                            <li>Choose a local folder when prompted and edit the response in <b>Sources</b>.</li>
+                            <li>Save with <kbd>Ctrl+S</kbd> or <kbd>Cmd+S</kbd> on Mac, then reload.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/overrides" target="_blank" rel="noopener noreferrer">Local Overrides guide</a>
+                    </li>
+                </ul>
+
+                <h2>Layout and accessibility</h2>
+                <ul>
+                    <li>
+                        <strong>Device mode</strong> helps you check page layouts at different viewport sizes and orientations.
+                        <ol class="devtools-steps">
+                            <li>In DevTools, click <b>Toggle device toolbar</b> or press <kbd>Ctrl+Shift+M</kbd> or <kbd>Cmd+Shift+M</kbd> on Mac.</li>
+                            <li>Choose a device from <b>Dimensions</b> or enter a custom width and height under <b>Responsive</b>.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/device-mode/" target="_blank" rel="noopener noreferrer">Device mode guide</a>
+                    </li>
+                    <li>
+                        <strong>CSS states</strong> keep styles such as hover or focus visible while you inspect them.
+                        <ol class="devtools-steps">
+                            <li>Select an element in <b>Elements</b>. To pick it on the page, use <kbd>Ctrl+Shift+C</kbd> or <kbd>Cmd+Shift+C</kbd> on Mac.</li>
+                            <li>Open <b>Styles → :hov</b> and choose a state such as <b>:hover</b> or <b>:focus-visible</b>.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/css/reference#pseudo-class" target="_blank" rel="noopener noreferrer">CSS states guide</a>
+                    </li>
+                    <li>
+                        <strong>Accessibility properties</strong> show the role, name, and states Chrome exposes for an element.
+                        <ol class="devtools-steps">
+                            <li>Select an element in <b>Elements</b>. Use <kbd>Ctrl+Shift+C</kbd> or <kbd>Cmd+Shift+C</kbd> on Mac to pick it on the page.</li>
+                            <li>Open <b>Accessibility</b> and look under <b>Computed Properties</b>.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/accessibility/reference/" target="_blank" rel="noopener noreferrer">Accessibility guide</a>
+                    </li>
+                    <li>
+                        <strong>Sensors</strong> lets you test location-dependent behaviour with a simulated location.
+                        <ol class="devtools-steps">
+                            <li>Run <b>Show Sensors</b> from the Command Menu.</li>
+                            <li>Under <b>Geolocation</b>, choose a preset or enter coordinates.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/sensors" target="_blank" rel="noopener noreferrer">Sensors guide</a>
+                    </li>
+                </ul>
+
+                <h2>Debugging and repeatable flows</h2>
+                <ul>
+                    <li>
+                        <strong>JavaScript exceptions</strong> can take you to the line where an error was thrown.
+                        <ol class="devtools-steps">
+                            <li>Read errors in <b>Console</b>. From the page, <kbd>Ctrl+Shift+J</kbd> or <kbd>Cmd+Option+J</kbd> on Mac opens it directly.</li>
+                            <li>To stop at the failing line, open <b>Sources → Breakpoints</b>, enable <b>Pause on uncaught exceptions</b>, and reproduce the issue.</li>
+                            <li>Press <kbd>F8</kbd> in <b>Sources</b> to resume.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/javascript/breakpoints#exceptions" target="_blank" rel="noopener noreferrer">Exception breakpoints guide</a>
+                    </li>
+                    <li>
+                        <strong>Performance recordings</strong> help you investigate a slow load or an unresponsive interaction.
+                        <ol class="devtools-steps">
+                            <li>Open <b>Performance</b> and start recording. Use <kbd>Ctrl+E</kbd> or <kbd>Cmd+E</kbd> on Mac to start or stop.</li>
+                            <li>Reproduce the issue, then stop recording to inspect the trace.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/performance/overview" target="_blank" rel="noopener noreferrer">Performance guide</a>
+                    </li>
+                    <li>
+                        <strong>Recorder</strong> captures a sequence of actions you can replay, such as a search or checkout.
+                        <ol class="devtools-steps">
+                            <li>Run <b>Show Recorder</b> from the Command Menu.</li>
+                            <li>Create a recording and perform the flow. In <b>Recorder</b>, <kbd>Ctrl+E</kbd> or <kbd>Cmd+E</kbd> on Mac starts or stops recording.</li>
+                            <li>Choose <b>Replay</b> or press <kbd>Ctrl+Enter</kbd> or <kbd>Cmd+Enter</kbd> on Mac.</li>
+                        </ol>
+                        <a href="https://developer.chrome.com/docs/devtools/recorder/" target="_blank" rel="noopener noreferrer">Recorder guide</a>
+                    </li>
+                </ul>
+            </div>
+        </details>
+    </div>
     <div id="monitors-panel" role="tabpanel" aria-labelledby="monitors-tab" tabindex="0" hidden></div>
     <div id="report-panel" role="tabpanel" aria-labelledby="report-tab" tabindex="0" hidden>
         <div class="session-report-controls">
@@ -473,7 +656,9 @@
        <script src="../javascript/capture_report.js"></script>
        <script src="monitor-tabs.js"></script>
        <script src="region_screenshot.js"></script>
+       <script src="recent_activity.js"></script>
        <script src="sidepanel.js"></script>
+       <script src="actions_history.js"></script>
        <script src="session_report.js"></script>
        <script src="../javascript/geometry_utils.js"></script>
        <script src="region_recording.js"></script>

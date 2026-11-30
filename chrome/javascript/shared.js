@@ -10,6 +10,9 @@ const hudCountsKey = tabId => `${hudVisibilityKey(tabId)}:counts`;
 const hudDestinationKey = tabId => `${hudVisibilityKey(tabId)}:destination`;
 const regionRecordingRequestKey = tabId => `observatron-region-recording:${tabId}`;
 const noteLaunchPageKey = tabId => `observatron-note-launch:${tabId}`;
+const actionsHistoryKeyPrefix = 'observatron-action:';
+const pageActionLabels = {click: 'Click', 'double-click': 'Double-click', input: 'Input', scroll: 'Scroll', resize: 'Resize'};
+const recentActivitySources = {user: 'User events', traffic: 'Traffic matches', 'network-errors': 'Network errors', console: 'Console'};
 async function readTabZoom(tabId) {
     return chrome.tabs.getZoom?.(tabId).catch(() => undefined);
 }

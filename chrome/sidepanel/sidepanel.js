@@ -30,8 +30,9 @@ const showPanelView = (() => {
             }
         }
         const panel = document.getElementById(selected.getAttribute('aria-controls'));
+        const fixedContent = panel.firstChild;
         for (const {control, home, panelId} of sharedControls) {
-            if (panelId === panel.id) panel.append(control);
+            if (panelId === panel.id) panel.insertBefore(control, fixedContent);
             else if (control.previousSibling !== home) home.after(control);
         }
         if (panel.id === 'observatron-panel' && !noteEditor.hidden) {
@@ -43,7 +44,7 @@ const showPanelView = (() => {
             tab.tabIndex = active ? 0 : -1;
             document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
         }
-        targetPage.hidden = ['options-container', 'report-panel'].includes(panel.id);
+        targetPage.hidden = ['options-container', 'report-panel', 'actions-history-panel'].includes(panel.id);
         if (current.id === 'report-tab') clearReportScreenshots();
         if (panel.id === 'report-panel') updateReportView();
         window.scrollTo(0, 0);
@@ -827,7 +828,7 @@ function appendToMonitorNoteDraft(text, {locatorFindings, ...context} = {}) {
     monitorDraft = {placeholder, tab: shownPanelTab, editorOpen: !noteEditor.hidden,
         text: noteDraft.value, context: noteContext, pageScreenshot: includeNoteScreenshot.checked,
         elementScreenshot: includeNoteElementScreenshot.checked, source: noteScreenshotSource.value, regions: noteRegions,
-        locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings};
+        locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings, activity: noteActivity.readSettings()};
     monitorNoteFeedback.clearWarning();
     warningForAction(saveNoteButton).clearWarning();
     noteDraft.value = '';
@@ -836,6 +837,7 @@ function appendToMonitorNoteDraft(text, {locatorFindings, ...context} = {}) {
     includeNoteScreenshot.checked = false;
     includeNoteElementScreenshot.checked = false;
     noteScreenshotSourceSetting.hidden = true;
+    noteActivity.restore();
     noteRegions = [];
     renderNoteRegions();
     renderNoteRecordings();
@@ -864,6 +866,7 @@ monitorNoteDialog.addEventListener('close', () => {
     includeNoteElementScreenshot.checked = saved.elementScreenshot;
     noteScreenshotSource.value = saved.source;
     noteScreenshotSourceSetting.hidden = !saved.elementScreenshot;
+    noteActivity.restore(saved.activity);
     warningForAction(saveNoteButton).clearWarning();
     saved.placeholder.replaceWith(noteEditor);
     setNoteEditorOpen(saved.editorOpen || Boolean(saved.text));
@@ -883,6 +886,7 @@ registerPanelAction('saveNote', async () => {
     const noteText = noteDraft.value;
     if (!noteText.trim()) return;
     const context = noteContext;
+    const recentActivity = noteActivity.readRequest();
     const regions = [...noteRegions];
     const recordings = monitorDraft ? [] : [...noteRecordings];
 
@@ -914,11 +918,12 @@ registerPanelAction('saveNote', async () => {
         notePageUrl: context.pageUrl, noteResourceUrl: context.resourceUrl,
         metadata: noteMetadata({...await context.measurement, ...context}),
         captureLocatorScreenshots, locatorFindings: monitorDraft?.locatorFindings,
-        regionAttachments: regions.map(region => region.url), recordings
+        regionAttachments: regions.map(region => region.url), recordings, recentActivity
     });
     if (noteDraft.value === noteText) {
         noteDraft.value = '';
         setNoteContext();
+        noteActivity.restore();
     }
     updateNoteLocatorScreenshots();
     removeNoteRegions(regions);
@@ -945,6 +950,7 @@ document.getElementById('cancelNote').addEventListener('click', () => {
     } else {
         noteDraft.value = '';
         setNoteContext();
+        noteActivity.restore();
         updateNoteLocatorScreenshots();
         removeNoteRegions(noteRegions);
         noteRecordings = [];
@@ -1043,6 +1049,10 @@ let sessionPreviewTimer;
 function updateSessionDisplay() {
     const current = knownSessions.at(-1);
     const {filepath, folderStructure, sessionName} = sessionOptions;
+    const state = document.getElementById('session-state');
+    const label = current ? `Active session · ${current.name}` : 'No active session';
+    if (state.textContent !== label) state.textContent = label;
+    state.toggleAttribute('data-active', Boolean(current));
     document.getElementById('sessionPath').textContent =
         getSessionFolder(filepath, current?.name ?? sessionName, folderStructure, current?.startDate);
     const environment = document.getElementById('sessionEnvironment');
@@ -1246,13 +1256,7 @@ function renderMonitorNoteLinks() {
     document.getElementById('monitor-notes-empty').hidden = notes.length > 0;
     list.replaceChildren(...notes.map(note => {
         const row = document.createElement('li');
-        const link = document.createElement('a');
-        link.href = `#note-${encodeURIComponent(note.id)}`;
-        link.textContent = notePreview(note.text);
-        link.addEventListener('click', event => {
-            event.preventDefault();
-            void openMonitorNote(note.id);
-        });
+        const link = savedNoteLink(note.id, notePreview(note.text));
         const state = document.createElement('span');
         state.className = 'note-state';
         state.dataset.state = note.status === 'open' && isClosableNoteType(note.type) ? 'open' : 'closed';
@@ -1262,11 +1266,23 @@ function renderMonitorNoteLinks() {
     }));
 }
 
-async function openMonitorNote(noteId) {
+function savedNoteLink(noteId, text) {
+    const link = document.createElement('a');
+    link.href = `#note-${encodeURIComponent(noteId)}`;
+    link.textContent = text;
+    link.title = 'Open this note in the Notes tab';
+    link.addEventListener('click', async event => {
+        event.preventDefault();
+        await openSavedNote(noteId);
+    });
+    return link;
+}
+
+async function openSavedNote(noteId) {
     if (!await showPanelView('notes-tab')) return;
-    const selector = `.note-item[data-note-id="${CSS.escape(String(noteId))}"]`;
-    if (!document.querySelector(selector)) clearFilters();
-    const target = document.querySelector(selector);
+    const anchor = `note-${noteId}`;
+    if (!document.getElementById(anchor)) clearFilters();
+    const target = document.getElementById(anchor);
     if (!target) return;
     target.open = true;
     target.querySelector('summary').focus({preventScroll: true});
@@ -1306,6 +1322,7 @@ function renderSavedNote(note, open) {
     const item = document.createElement('li');
     const entry = document.createElement('details');
     entry.className = 'note-item';
+    entry.id = `note-${note.id}`;
     entry.dataset.noteId = note.id;
     entry.open = open;
 
@@ -1358,6 +1375,8 @@ function renderSavedNote(note, open) {
     metadata.className = 'note-urls';
     renderMetadataLines(metadata, noteMetadataLines(note));
     content.append(metadata);
+    const activity = renderRecentActivity(note.recentActivity);
+    if (activity) content.append(activity);
 
     if (note.closingNote) {
         const closing = document.createElement('p');
@@ -1695,13 +1714,17 @@ function renderMetadataLines(container, lines) {
 }
 
 function noteMetadataLines(note) {
+    return noteMetadataFields(note).map(([label, value]) => `${label}: ${value}`);
+}
+
+function noteMetadataFields(note) {
     const {findingSource, observedAt, viewport, zoom} = noteMetadata(note);
     return [
-        findingSource && `Finding source: ${findingSourceLabels[findingSource]}`,
-        observedAt && `Observed at: ${observedAt}`,
-        viewport && `Viewport: ${viewport.width}${viewport.height ? ` × ${viewport.height}` : ''} CSS px`,
-        zoom && `Zoom: ${new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1}).format(zoom)}`
-    ].filter(Boolean);
+        ['Finding source', findingSource && findingSourceLabels[findingSource]],
+        ['Observed at', observedAt],
+        ['Viewport', viewport && `${viewport.width}${viewport.height ? ` × ${viewport.height}` : ''} CSS px`],
+        ['Zoom', zoom && new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1}).format(zoom)]
+    ].filter(([, value]) => value);
 }
 
 function saveNotesAs() {
@@ -1746,6 +1769,8 @@ function saveNotesAs() {
                 if (resourceUrl) content += `Resource URL: ${resourceUrl}\n`;
                 for (const line of noteMetadataLines(note)) content += `${line}\n`;
                 content += `${note.text}\n`;
+                const recent = recentActivityLines(note.recentActivity);
+                if (recent.length) content += `\nRecent activity\n${recent.join('\n')}\n`;
 
                 // Add closing note if present
                 if (note.closingNote) {

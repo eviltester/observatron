@@ -56,8 +56,9 @@ it('reports the last trusted click while it belongs to the current page', () => 
   const MutationObserver = vi.fn(function () { return observer })
   const document = {}
   const describeSelectedElement = vi.fn((node, pageUrl) => ({node, pageUrl}))
+  const recordPageAction = vi.fn()
   runInNewContext(clickScript, {
-    window, document, MutationObserver, performance: {timeOrigin: 1000}, describeSelectedElement,
+    window, document, MutationObserver, performance: {timeOrigin: 1000}, describeSelectedElement, recordPageAction,
     chrome: {runtime: {getURL, onMessage: {addListener}, onConnect: {addListener: onConnect}}}
   })
   const [[, click]] = window.addEventListener.mock.calls
@@ -79,6 +80,8 @@ it('reports the last trusted click while it belongs to the current page', () => 
   expect(port.postMessage).toHaveBeenLastCalledWith({time: null, available: false})
   click({isTrusted: true, timeStamp: 10, composedPath: () => [first]})
   click({isTrusted: false, timeStamp: 11, composedPath: () => [second]})
+  expect(recordPageAction).toHaveBeenCalledOnce()
+  expect(recordPageAction).toHaveBeenCalledWith('click', expect.objectContaining({timeStamp: 10}), first)
   expect(send()).toEqual({time: 1010})
   expect(port.postMessage).toHaveBeenLastCalledWith({time: 1010, available: true})
   expect(describeSelectedElement).not.toHaveBeenCalled()

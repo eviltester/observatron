@@ -3,7 +3,7 @@
 
   // Import other scripts
  importScripts('observatron_options.js', 'context_menu.js', 'filenames.js', 'shared.js', 'traffic_rules.js',
-   'capture_report.js', 'capture_worker.js', 'accessibility_scan.js', 'hud_status.js');
+   'capture_report.js', 'capture_worker.js', 'accessibility_scan.js', 'hud_status.js', 'actions_history.js', 'recent_activity.js');
 
  // Import testable utility functions
  importScripts('note_parser.js', 'geometry_utils.js', 'worker_screenshot_utils.js');
@@ -42,7 +42,13 @@ const brokenAssetOptions = {
 chrome.storage.onChanged.addListener((changes, namespace) => {
   optionsReady.then(() => {
     storageHasChanged(changes, namespace);
-    if (namespace === 'session') notifyHudAfterReportChanges(changes);
+    if (namespace === 'session') {
+      notifyHudAfterReportChanges(changes);
+      const limit = actionsHistoryLimit(options.actionsHistoryLimit);
+      if (limit !== 0 && Object.keys(changes).some(key => !key.startsWith(actionsHistoryKeyPrefix))) {
+        void trimActionsHistory().catch(error => console.warn('Could not trim Actions History:', error.message));
+      }
+    }
   });
 });
 
@@ -259,6 +265,10 @@ function storageHasChanged(changes, namespace) {
     if(changes.hasOwnProperty("observatron")){
       options = Object.assign(new Options(), migratePageReviewOptions(changes.observatron.newValue), {engaged: Boolean(engagedDomain)});
       const {oldValue, newValue} = changes.observatron;
+      const historyLimit = actionsHistoryLimit(newValue?.actionsHistoryLimit);
+      if (historyLimit !== actionsHistoryLimit(oldValue?.actionsHistoryLimit)) {
+        void trimActionsHistory(historyLimit === 0).catch(error => console.warn('Could not trim Actions History:', error.message));
+      }
       if (['limitObservedDomains', 'observedDomains', 'onClickEvents', 'onInputChanges', 'onPageMutation']
           .some(key => oldValue?.[key] !== newValue?.[key])) notifyEngagementChanged();
     }
@@ -295,6 +305,19 @@ function notifyEngagementChanged(){
 // useful info
 //https://stackoverflow.com/questions/13141072/how-to-get-notified-on-window-resize-in-chrome-browser
 function requestMethodHandler(request, sender, sendResponse){
+
+  if (request.method === 'readActionsHistory') {
+    if (![chrome.runtime.getURL('sidepanel/sidepanel.html'), chrome.runtime.getURL('options/options_page.html')].includes(sender.url)) return false;
+    readActionsHistory(request.offset, request.summary === true).then(sendResponse, error => sendResponse({error: error.message}));
+    return true;
+  }
+
+  if (request.method === 'recordPageActions') {
+    recordActionsHistory(request.entries, sender).then(
+      () => sendResponse({success: true}), error => sendResponse({error: error.message})
+    );
+    return true;
+  }
 
   if (request.method === 'publishPerformanceReport') {
     if (!isHudPage(sender) || request.report?.url !== sender.url) return false;
@@ -743,7 +766,7 @@ function nextNoteId() {
 }
 
 async function saveNoteFromMessage(noteText, {screenshots = [], noteId = nextNoteId(), source, locators = readNoteLocators(noteText),
-  recordings = [], output = currentOutput(), pageUrl, resourceUrl, metadata} = {}) {
+  recordings = [], output = currentOutput(), pageUrl, resourceUrl, metadata, recentActivity} = {}) {
 
   // is it a special note?
   // ? question
@@ -766,9 +789,19 @@ async function saveNoteFromMessage(noteText, {screenshots = [], noteId = nextNot
   if (recordings.length) noteToLog.recordings = recordings;
   if (locators.length) noteToLog.locators = locators;
   if (source === 'monitor') noteToLog.source = 'monitor';
+  if (recentActivity) noteToLog.recentActivity = recentActivity;
 
+  let activityWarning;
+  try {
+    await updateNotes(notes => notes.push(noteToLog));
+  } catch (error) {
+    if (!recentActivity || !/quota/i.test(error.message)) throw error;
+    delete noteToLog.recentActivity;
+    await updateNotes(notes => notes.push(noteToLog));
+    activityWarning = 'Could not attach recent activity. The attachment exceeded the available note storage.';
+  }
   downloadAsLog(noteToLog.type+"_"+noteToLog.id, noteToLog, undefined, output);
-  return updateNotes(notes => notes.push(noteToLog));
+  return activityWarning;
 }
 
 function updateNotes(edit) {
@@ -1416,7 +1449,7 @@ function panelScreenshotAsset({dataUrl, tab}, suffix, output) {
 
 async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot,
   element, source, selection, downloadRegion, regionAttachments = [], captureLocatorScreenshots, locatorFindings, recordings,
-  notePageUrl = pageUrl, noteResourceUrl, metadata}) {
+  notePageUrl = pageUrl, noteResourceUrl, metadata, recentActivity: activityOptions}) {
   const output = currentOutput();
   if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true, output);
   if (method === 'savePage') {
@@ -1438,6 +1471,16 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
   const locators = readNoteLocators(noteText);
   const screenshots = [];
   const attachmentErrors = [];
+  let recentActivity;
+  if (activityOptions) {
+    try {
+      const activity = await collectRecentActivity(activityOptions);
+      if (activity.events.length) recentActivity = activity;
+      else attachmentErrors.push('No recent activity matched your selection.');
+    } catch (error) {
+      attachmentErrors.push(`Could not attach recent activity. ${error.message}`);
+    }
+  }
   async function attachScreenshot(label, makeAsset, download = asset => chrome.downloads.download(asset)) {
     try {
       const asset = await makeAsset();
@@ -1481,7 +1524,8 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
       return {url, filename: outputFilename(`region_screenshot_${index + 1}_note_${noteId}`, 'png', output)};
     }, downloadPanelFile);
   }
-  await saveNoteFromMessage(noteText, {screenshots, noteId, source, locators, recordings, output,
-    pageUrl: notePageUrl, resourceUrl: noteResourceUrl, metadata});
+  const activityWarning = await saveNoteFromMessage(noteText, {screenshots, noteId, source, locators, recordings, output,
+    pageUrl: notePageUrl, resourceUrl: noteResourceUrl, metadata, recentActivity});
+  if (activityWarning) attachmentErrors.push(activityWarning);
   return {attachmentErrors};
 }

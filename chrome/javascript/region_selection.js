@@ -30,8 +30,8 @@
         style.replaceSync(`
             dialog { position: fixed; inset: auto; margin: 0; border: 0; padding: 0; max-width: none; max-height: none;
                 box-sizing: border-box; overflow: hidden; background: transparent; cursor: crosshair;
-                outline: 0; touch-action: none; user-select: none; color: white; }
-            dialog::backdrop { background: transparent; }
+                overscroll-behavior: contain; outline: 0; touch-action: none; user-select: none; color: white; }
+            dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: transparent; }
             dialog:has(.region[hidden]) { background: #0004; }
             dialog:has(.crosshair:not([hidden])) { cursor: none; }
             .region { position: absolute; outline: 2px solid white; box-shadow: 0 0 0 200vmax #0007;
@@ -145,7 +145,6 @@
                 setTimeout(() => finish(matches(pageUrl, visible) ? {rect, viewport: visible} : null), 0);
             }, {signal});
             overlay.addEventListener('pointercancel', cancel, {signal});
-            overlay.addEventListener('wheel', event => event.preventDefault(), {passive: false, signal});
             overlay.addEventListener('contextmenu', event => event.preventDefault(), {signal});
             overlay.addEventListener('cancel', event => {
                 event.preventDefault();
@@ -161,9 +160,9 @@
             document.addEventListener('visibilitychange', cancelOnChange, {signal});
             window.addEventListener('pagehide', cancel, {signal});
             window.addEventListener('resize', cancelOnChange, {signal});
-            window.addEventListener('scroll', cancelOnChange, {signal});
+            window.addEventListener('scroll', cancelOnChange, {passive: true, signal});
             window.visualViewport?.addEventListener('resize', cancelOnChange, {signal});
-            window.visualViewport?.addEventListener('scroll', cancelOnChange, {signal});
+            window.visualViewport?.addEventListener('scroll', cancelOnChange, {passive: true, signal});
             document.documentElement.append(host);
             globalThis.observatronRegionSelectorHost = host;
             try {
@@ -307,7 +306,7 @@
         };
         window.addEventListener('resize', stopOnViewportChange, {signal});
         window.visualViewport?.addEventListener('resize', stopOnViewportChange, {signal});
-        window.visualViewport?.addEventListener('scroll', stopOnViewportChange, {signal});
+        window.visualViewport?.addEventListener('scroll', stopOnViewportChange, {passive: true, signal});
         window.addEventListener('pagehide', stop, {signal});
         await waitForPaint();
         if (capture?.id !== id || !matches(pageUrl, expected)) {

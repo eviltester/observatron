@@ -13,6 +13,9 @@ const sharedSource = readFileSync(resolve(scripts, 'shared.js'), 'utf8')
 const noteSource = readFileSync(resolve(scripts, 'note_parser.js'), 'utf8')
 const menuSource = readFileSync(resolve(scripts, 'context_menu.js'), 'utf8')
 const filenamesSource = readFileSync(resolve(scripts, 'filenames.js'), 'utf8')
+const actionsHistorySource = readFileSync(resolve(scripts, 'actions_history.js'), 'utf8')
+const captureReportSource = readFileSync(resolve(scripts, 'capture_report.js'), 'utf8')
+const recentActivitySource = readFileSync(resolve(scripts, 'recent_activity.js'), 'utf8')
 
 function startWorker(storage, restore = Promise.resolve(storage)) {
   const chrome = createChromeMock()
@@ -35,6 +38,8 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
   const context = createContext({
     chrome,
     URL,
+    captureSessions: new Map(),
+    notifyHudAfterReportChanges: vi.fn(),
     importScripts: vi.fn()
   })
   runInContext(optionsSource, context)
@@ -43,6 +48,9 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
   runInContext(noteSource, context)
   runInContext(menuSource, context)
   runInContext(filenamesSource, context)
+  runInContext(actionsHistorySource, context)
+  runInContext(captureReportSource, context)
+  runInContext(recentActivitySource, context)
   runInContext(workerSource, context)
   return { chrome, context }
 }
@@ -216,6 +224,101 @@ describe('worker engagement', () => {
   })
 })
 
+function mockActionsHistorySession(chrome, quota, values = {}) {
+  const keysOf = keys => keys === undefined ? Object.keys(values) : [keys].flat()
+  const measure = (items, keys = Object.keys(items)) => keys.reduce((sum, key) =>
+    sum + (Object.hasOwn(items, key) ? Buffer.byteLength(key + JSON.stringify(items[key])) : 0), 0)
+  Object.assign(chrome.storage.session, {
+    QUOTA_BYTES: quota,
+    get: vi.fn(async keys => Object.fromEntries(keysOf(keys).map(key => [key, values[key]]))),
+    getKeys: vi.fn(async () => Object.keys(values)),
+    getBytesInUse: vi.fn(async keys => measure(values, keysOf(keys))),
+    set: vi.fn(async items => {
+      if (measure({...values, ...items}) > quota) throw new Error('Session storage quota bytes exceeded.')
+      Object.assign(values, items)
+    }),
+    remove: vi.fn(async keys => { for (const key of keysOf(keys)) delete values[key] })
+  })
+  return values
+}
+
+it('distinguishes tabs on the same page and keeps the newest actions without file logging', async () => {
+  const settings = {engaged: false, onClickEvents: false, onInputChanges: false, observedDomains: 'example.test',
+    actionsHistoryLimit: 3}
+  const {chrome, context} = startWorker({observatron: settings})
+  await runInContext('optionsReady', context)
+  const values = mockActionsHistorySession(chrome, 10_000)
+  const handle = chrome.runtime.onMessage.addListener.mock.calls[0][0]
+  const page = 'https://example.test/form'
+  const frameUrl = 'https://sub.example.test/frame'
+  const sender = {tab: {id: 1, url: page}, url: page, frameId: 0}
+  const record = (entries, source = sender) => new Promise(resolve => handle({method: 'recordPageActions', entries}, source, resolve))
+  const read = () => new Promise(resolve => handle({method: 'readActionsHistory'},
+    {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}, resolve))
+
+  await Promise.all([
+    record([{kind: 'click', url: page, time: 10, selectors: ['#submit']}]),
+    record([{kind: 'resize', url: page, time: 30, width: 640, height: 480},
+      {kind: 'input', url: page, time: 20, tabId: 999, value: 'secret', selectors: ['#email']}]),
+    record([{kind: 'double-click', url: frameUrl, time: 40, selectors: ['#target']}],
+      {tab: {id: 2, url: page}, frameId: 3, url: frameUrl}),
+    record([{kind: 'click', url: 'https://unobserved.test/', time: 50}],
+      {tab: {id: 3, url: 'https://unobserved.test/'}, frameId: 0, url: 'https://unobserved.test/'})
+  ])
+
+  expect((await read()).entries).toEqual([
+    {tabId: 2, kind: 'double-click', pageUrl: page, frameUrl, frameId: 3, time: 40, selectors: ['#target']},
+    {tabId: 1, kind: 'resize', pageUrl: page, time: 30, width: 640, height: 480},
+    {tabId: 1, kind: 'input', pageUrl: page, time: 20, selectors: ['#email']}
+  ])
+  expect(chrome.storage.session.getKeys).toHaveBeenCalledTimes(1)
+  expect(chrome.downloads.download).not.toHaveBeenCalled()
+
+  const changeSettings = chrome.storage.onChanged.addListener.mock.calls[0][0]
+  const lower = {...settings, actionsHistoryLimit: 1}
+  changeSettings({observatron: {oldValue: settings, newValue: lower}}, 'local')
+  await vi.waitFor(async () => expect((await read()).entries.map(action => action.time)).toEqual([40]))
+  changeSettings({observatron: {oldValue: lower, newValue: {...lower, actionsHistoryLimit: 0}}}, 'local')
+  await record([{kind: 'click', url: page, time: 60}])
+  await vi.waitFor(() => expect(Object.keys(values)).toHaveLength(0))
+  expect((await read()).total).toBe(0)
+})
+
+it('adapts automatic retention to shared session storage pressure and resumes after worker restart', async () => {
+  const settings = {observatron: {engaged: false, observedDomains: 'example.test'}}
+  const {chrome, context} = startWorker(settings)
+  await runInContext('optionsReady', context)
+  const values = mockActionsHistorySession(chrome, 14_000)
+  const page = 'https://example.test/'
+  const sender = {tab: {id: 1, url: page}, url: page, frameId: 0}
+  const actions = Array.from({length: 70}, (_, time) => ({time, kind: 'click', url: page, selectors: ['#submit']}))
+  await context.recordActionsHistory(actions, sender)
+  const before = await context.readActionsHistory(0, true)
+  expect(before.total).toBe(70)
+  expect(before.estimatedCapacity).toBeGreaterThan(70)
+  const newest = await context.readActionsHistory(0)
+  expect(newest.entries).toHaveLength(50)
+  expect(newest.entries[0].time).toBe(69)
+  expect(newest.olderOffset).toBe(50)
+  expect((await context.readActionsHistory(50)).entries.at(-1).time).toBe(0)
+
+  const report = 'x'.repeat(12_600 - before.used + 500)
+  await chrome.storage.session.set({report})
+  const onChange = chrome.storage.onChanged.addListener.mock.calls[0][0]
+  onChange({report: {newValue: report}}, 'session')
+  await vi.waitFor(async () => expect((await context.readActionsHistory(0, true)).total).toBeLessThan(before.total))
+  const after = await context.readActionsHistory(0, true)
+  expect(after.used).toBeLessThanOrEqual(12_600)
+  expect(after.estimatedCapacity).toBeLessThan(before.estimatedCapacity)
+  expect(values.report).toBe(report)
+  const resumed = startWorker(settings)
+  await runInContext('optionsReady', resumed.context)
+  mockActionsHistorySession(resumed.chrome, 14_000, values)
+  expect(await resumed.context.readActionsHistory(0, true)).toEqual(after)
+  await resumed.context.recordActionsHistory([{kind: 'input', url: page, time: 70}], sender)
+  expect((await resumed.context.readActionsHistory(0)).entries[0].time).toBe(70)
+})
+
 it('keeps each charter with its session and tags notes with the current session after restart', async () => {
   const storage = {observatron: {engaged: false}, observatron_notes: []}
   const first = startWorker(storage)
@@ -242,6 +345,51 @@ it('keeps each charter with its session and tags notes with the current session 
     expect.objectContaining({filename: expect.stringContaining(`${activeSession.startDate}-${activeSession.name}/`)}),
     expect.any(Function)
   )
+})
+
+it('attaches the selected event count or time range across tabs and keeps the note if the attachment exceeds storage', async () => {
+  const storage = {observatron: {observedDomains: 'example.test'}, observatron_notes: []}
+  const {chrome, context} = startWorker(storage)
+  await runInContext('optionsReady', context)
+  mockActionsHistorySession(chrome, 10_000)
+  chrome.storage.local.get.mockImplementation(async () => JSON.parse(JSON.stringify(storage)))
+  const page = 'https://example.test/first'
+  const otherPage = 'https://example.test/second'
+  const time = Date.now() - 2000
+  const timestamp = delta => new Date(time + delta).toISOString()
+  await context.recordActionsHistory([
+    {kind: 'scroll', time: time - 60_000, url: page, x: 0, y: 900},
+    {kind: 'input', time, url: page, selectors: ['#email'], value: 'private input'}
+  ], {tab: {id: 1, url: page}, frameId: 0, url: page})
+  await context.recordActionsHistory([{kind: 'click', time: time + 100, url: otherPage, selectors: ['#send']}],
+    {tab: {id: 2, url: otherPage}, frameId: 0, url: otherPage})
+  await chrome.storage.session.set({'observatron-capture:2': {
+    traffic: {items: [{rule: {name: 'Fixture match'}, traffic: {time: timestamp(200), method: 'POST', direction: 'Response',
+      resource: 'https://example.test/api', pageUrl: otherPage}, excerpt: {found: 'private response text'}}]},
+    console: {recentAutoNotes: [{source: 'console', time: time + 300, label: 'console.warn', detail: 'Fixture warning'}]}
+  }})
+  const onMessage = chrome.runtime.onMessage.addListener.mock.calls[0][0]
+  const save = recentActivity => new Promise(resolve => onMessage({method: 'saveNote', noteText: '! Recent activity', recentActivity},
+    {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}, resolve))
+  expect(await save({mode: 'events', amount: 2, sources: ['traffic', 'user']})).toMatchObject({success: true, attachmentErrors: []})
+  const [note] = storage.observatron_notes
+  expect(note.recentActivity.events).toMatchObject([
+    {source: 'user', tabId: 2, kind: 'click', pageUrl: otherPage, selectors: ['#send']},
+    {source: 'traffic', resourceUrl: 'https://example.test/api'}
+  ])
+  expect(await save({mode: 'time', amount: 0.5, sources: ['user', 'console']})).toMatchObject({success: true, attachmentErrors: []})
+  const snapshot = storage.observatron_notes.at(-1).recentActivity
+  expect(snapshot.events.map(event => event.kind || event.label)).toEqual(['input', 'click', 'console.warn'])
+  const copy = JSON.parse(decodeURIComponent(chrome.downloads.download.mock.lastCall[0].url.split(',')[1]))
+  expect(copy.recentActivity).toEqual(snapshot)
+  expect(JSON.stringify(storage.observatron_notes)).not.toContain('private')
+
+  chrome.storage.local.set.mockRejectedValueOnce(new Error('QUOTA_BYTES exceeded'))
+  expect(await save({mode: 'events', amount: 2, sources: ['user']})).toMatchObject({success: true,
+    attachmentErrors: [expect.stringContaining('exceeded the available note storage')]})
+  expect(storage.observatron_notes).toHaveLength(3)
+  expect(storage.observatron_notes.at(-1).recentActivity).toBeUndefined()
+  expect(chrome.downloads.download).toHaveBeenCalledTimes(3)
 })
 
 it('saves a note with separate source and resource URLs without using the screenshot target URL', async () => {

@@ -127,9 +127,11 @@ Click **New Session** in the session row and review the download folder. Enter a
 
 Observatron records the browser version and operating system when you start a session. You can enter the application environment and build when creating or editing it. Expand **Session details** to see the current charter and environment. Click **Edit** in the session row to update them, or choose an earlier session in the editor. In the Notes Collection, choose **This Session** for notes saved during the active session or **All Sessions** to include earlier notes.
 
+The session row in **Observatron** and **Notes** shows the active session and the folder where its files are saved. When the row says **No active session**, notes still appear in **Saved Notes** and their JSON files go to the dated folder shown in the panel.
+
 ## Session Reporting
 
-Open **Report** and choose a session to preview its charter, environment and notes. Expand **Notes in report** to choose what to include. The preview lists pages referenced by the selected notes and groups saved findings by check. Open bugs and other open findings appear first. Add an optional outcome while the panel is open.
+Open **Report** and choose a session to preview its charter, environment and notes. The session picker marks the most recently started session as **Active**. **Notes without a saved session** includes notes created before you started a session and imported notes whose session is absent from this Chrome profile. Expand **Notes in report** to choose what to include. The preview lists pages referenced by the selected notes and groups saved findings by check. Open bugs and other open findings appear first. Select a note's saved or observed date to open it in **Notes**. Add an optional outcome while the panel is open.
 
 Click **Authorize Screenshot Folder** in **Report** and select the main Observatron output folder in Downloads. Observatron remembers it and loads screenshots as you switch sessions. If Chrome asks you to renew access, use **Reconnect Screenshot Folder**. Use **Change Folder** if you move your captures or change the output folder in Options.
 
@@ -192,6 +194,8 @@ Traffic Monitor brings the request and response text checks from [CDP Test Suppo
 
 Turn on **Traffic monitoring** in **Options → Live monitors** to start the monitor for the panel's target tab using the saved rules. Its button reads **Monitoring On - configure via options**. Switch the option off to stop automatic monitoring and use the manual controls.
 
+**Log as Traffic Report** lists matches in the monitor and is the default. **Log traffic findings as AutoNotes** saves each new match to **Saved Notes**. AutoNotes include the match location and request URL without its query string, following the same format as **Add to Note Draft**.
+
 1. Open the Observatron side panel, or select **Test Observatron** in Chrome DevTools. Both panels show the same report for the monitored tab.
 2. Select **Traffic** and add temporary rules under **Session-only rules**, one rule per line. **Use saved rules from Options** is checked by default. Uncheck it to run only the session rules.
 3. Click **Start Monitoring**, then exercise the feature. The monitor checks completed HTTP and HTTPS requests from that tab, including requests to other domains. The Traffic tab shows the match count and changes colour as matches arrive.
@@ -217,7 +221,9 @@ The monitor reports the rule name, request or response, HTTP method, resource UR
 
 Select **Network** and click **Start Monitoring** to collect HTTP 4xx and 5xx responses and failed network requests independently of any Traffic rules. Expand an error for the request URL, HTTP method, page or frame URL, resource type, error, and time. Use **Add to Note Draft** to keep an error or **Clear Results** to empty the report.
 
-In **Options → Live monitors**, turn on **Network errors** to start it automatically for the panel's target tab. **Log as Network Errors Report** is the default. Select **Log network errors as AutoNotes** to save each new error to **Saved Notes** as it occurs.
+In **Options → Live monitors**, turn on **Network errors** to start it automatically for the panel's target tab. **Log as Network Errors Report** is the default. Select **Log network findings as AutoNotes** to save new findings to **Saved Notes** as they occur.
+
+Set **Slow requests over (ms)** in **Options → Live monitors** to flag completed requests that exceed the limit. The monitor measures from request start until the response finishes and shows the duration and limit on each **Slow** finding. URL ignore rules apply to both errors and slow requests. Leave the limit blank to disable slow request alerts.
 
 ### Ignoring request URLs
 
@@ -233,6 +239,8 @@ Enter one case-sensitive pattern per line. Patterns are matched against the requ
 ## Console Monitor
 
 Select **Console** and click **Start Monitoring** to collect page console messages and uncaught JavaScript errors as you test. Expand an entry for its full message, location, and stack trace when available. Click **Add to Note Draft** to keep an entry, or **Clear Results** to empty the review. Turn on **Console logging** in **Options → Live monitors** to start it automatically for the panel's target tab.
+
+**Log as Console Report** lists entries in the monitor and is the default. **Log console findings as AutoNotes** saves new console messages and uncaught errors to **Saved Notes**. Changes to the Traffic or Console output setting apply to new findings while the monitor runs.
 
 Traffic, Network Errors, and Console have separate controls and share one debugger connection per tab. Chrome shows its debugging banner while the debugger is attached. Stopping all monitors releases the connection. Each report keeps the latest 100 results for that tab. Capture continues when you switch tabs or close the panel, and closing the monitored tab discards its temporary rules and reports. The monitors' start and stop controls are separate from automated observation.
 
@@ -313,6 +321,14 @@ Copyright 2019-2025 Compendium Developments Ltd, Alan Richardson
 
 ---
 
+## Actions History
+
+Open **Actions History** to see recent clicks, double-clicks, input changes, scrolls, and resizes across observed tabs. Entries show the time, page URL, and CSS locator when an element is involved. Each action also records the originating tab ID, so separate tabs on the same URL can be distinguished. Actions inside a frame also show its URL. Rapid input, scroll, and resize events are grouped, and input entries identify the field. Use **Older** and **Newer** to browse the timeline.
+
+The history runs on observed domains independently of file logging and keeps recent actions in memory across tabs, including after a tab closes. It automatically drops the oldest actions as Chrome session storage fills, leaving 10% of the quota available for monitors and reports. **Options → Actions History** shows current storage use and estimates how many more actions fit, based on the average size of the recorded actions. Leave **Maximum actions across tabs** blank for automatic capacity, set a lower limit, or enter zero to turn off and clear the history. Reloading the extension or restarting Chrome also clears the history.
+
+In the note editor, select **Add recent activity** to save a snapshot of the retained activity across observed tabs. Choose **Number of events** (50 by default) or **Time range** (3 minutes by default). Both values are editable. Select user events, traffic matches, network errors and slow requests, or console and JavaScript messages. The note and report exports include the selected activity in time order.
+
 ## Capabilities, ToDos
 
 ### Does not:
@@ -381,11 +397,27 @@ show notes in side-bar
 3. The workflow runs lint and tests, then publishes `v<version>` with generated release notes and `observatron-v-<version>.zip`.
 
 `npm run build` creates the same ZIP locally under `release/`. Use that ZIP or download the release asset to submit it through the [Chrome Web Store developer dashboard](https://chrome.google.com/webstore/developer/dashboard).
+
+## Similar Tools
+
+- **Trowser** is a Windows browser for exploratory testing with built-in checks and script recording and playback. [Trowser repository](https://github.com/Trowser/Trowser)
+- **Exploratory Testing Chrome Extension** captures notes, bugs, questions, and ideas with optional screenshots and exports the session as an HTML report. [Exploratory Testing Chrome Extension repository](https://github.com/morvader/ExploratoryTestingChromeExtension)
+- **SelectorsHub Exploratory Tester** runs page checks for accessibility, forms, and SEO, highlights findings, and exports reports with screenshots. [SelectorsHub Exploratory Tester](https://www.selectorshub.com/exploratory-tester/)
+- **Session Recorder by Proofline** captures browser activity, console and network events, and annotated screenshots for bug reports. [Session Recorder repository](https://github.com/prooflinedev/session-recorder-chrome-extension)
+- **Exploratory Test Assistant (ETA)** (unmaintained) is an AutoIt tool for writing exploratory testing notes from templates and saving them to a text file or the clipboard. [Exploratory Test Assistant repository](https://github.com/eviltester/exploratoryTestAssistant)
   
 ---
 
 # Versions
 
+- 1.0.7
+   - Added **Actions History** across observed tabs. Clicks, double-clicks, input changes, scrolls, and resizes record the time, tab ID, page URL, and element locator when available. Options shows Chrome session storage usage and estimated capacity. History normally adjusts to available storage, with an optional lower cap.
+   - Added **Add recent activity** to the note editor, with editable defaults of **50 events** or **3 minutes**. Select user actions, traffic matches, network errors and slow requests, or console messages. The snapshot follows the note into reports and exports.
+   - Added a **Report** tab to preview selected session notes, charter, environment, and screenshots, and export Markdown or HTML. The active session is labelled in the sidebar and report picker. Select a note date in the preview to open that note in **Notes**.
+   - Added reviews for Core Web Vitals, navigation timing, and configurable resource size alerts, plus rendered HTML validation and JavaScript compatibility checks for selected browser versions.
+   - Added **AutoNotes** and report output choices for automatic Traffic and Console monitoring. Network Errors also flags completed requests above a configurable duration.
+   - Made Options sections and subheadings easier to scan, with distinct groups for live monitors, URL ignore lists, and saved traffic rules. Updated headings in Tools, Notes, and performance results.
+   - Improved element locators for duplicate IDs and made scroll listeners passive during observation and region capture.
 - 1.0.6
    - Restyled the side panel with compact outlined tabs, subtle section dividers, and light and dark themes. Added text-size presets, custom scaling, and a mode that follows the active tab’s zoom.
    - Put the collapsible sections in the **Observatron** tab in **Tools → Monitors → Notes** order. Grouped capture tools by **Page**, **Region**, and **Element**, and grouped settings by task in **Options**.

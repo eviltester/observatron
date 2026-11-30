@@ -115,6 +115,10 @@ Options.prototype.setFolderStructure = function(value){
     }
 }
 
+function actionsHistoryLimit(value) {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function getDefaultOptions() {
     return {
         engaged: false,
@@ -137,14 +141,18 @@ function getDefaultOptions() {
         performanceResourceLimits: {},
         compatibilityBrowserVersions: {...compatibility2025Baseline},
         autoConsoleLogging: false,
+        consoleOutput: 'report',
         autoTrafficMonitoring: false,
+        trafficOutput: 'report',
         autoNetworkErrors: false,
         networkErrorsOutput: 'report',
+        networkSlowRequestMs: 0,
         trafficIgnoredUrls: '',
         networkErrorsIgnoredUrls: '',
         onPageMutation: false,
         onInputChanges: true,
         onClickEvents: true,
+        actionsHistoryLimit: null,
         reportBrokenLinks: false,
         brokenLinksOutput: 'report',
         reportBrokenLinksTimeoutMs: 10000,
@@ -160,6 +168,10 @@ function getDefaultOptions() {
         scrolling_timeout_milliseconds: 500,
         resize_timeout_milliseconds: 500
     };
+}
+
+function networkSlowRequestLimit(value) {
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 function compatibilityTargets(versions = {}) {

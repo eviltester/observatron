@@ -37,6 +37,7 @@
         if (!element || element === globalThis.observatronHudHost || element === globalThis.observatronRegionSelectorHost ||
             element === globalThis.observatronRegionRecordingHost) return;
         lastClick = {element, url: window.location.href, time: performance.timeOrigin + event.timeStamp};
+        recordPageAction('click', event, element);
         if (ports.size) {
             watchClickedElement();
             publishClickAvailability();

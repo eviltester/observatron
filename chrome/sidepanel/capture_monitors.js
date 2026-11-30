@@ -20,6 +20,7 @@
     let reportUpdate = 0;
     let saving = false;
     let automaticOptions = {};
+    let slowNetworkLimit = 0;
     let optionsLoaded = false;
     let optionsRevision = 0;
 
@@ -53,6 +54,7 @@
             [kind, Boolean(options[key])]));
         const changed = views.some(view => next[view.kind] !== automaticOptions[view.kind]);
         automaticOptions = next;
+        slowNetworkLimit = networkSlowRequestLimit(options.networkSlowRequestMs);
         optionsLoaded = true;
         updateViews();
         if (changed) void syncAutomatic();
@@ -188,8 +190,12 @@
     function updateViews() {
         for (const view of views) {
             const state = report[view.kind];
-            const savesAutoNotes = view === networkErrors && state.running && state.output === 'notes';
-            const count = `${state.total} ${savesAutoNotes ? 'reported ' : ''}${state.total === 1 ? view.singular : view.plural}`;
+            const savesAutoNotes = state.running && state.output === 'notes';
+            const slow = view === networkErrors ? state.slowTotal ?? 0 : 0;
+            const regular = state.total - slow;
+            const countSlow = view === networkErrors && (slowNetworkLimit || slow);
+            const count = `${regular} ${savesAutoNotes ? 'reported ' : ''}${regular === 1 ? view.singular : view.plural}` +
+                (countSlow ? `, ${slow} slow ${slow === 1 ? 'request' : 'requests'}` : '');
             const headingCount = view.heading.querySelector('.capture-count');
             headingCount.textContent = count;
             headingCount.style.color = monitorTabs.setCount(`${view.kind}-monitor`, state.total, state.items[0]?.id);
@@ -203,7 +209,8 @@
                 (state.running ? '' : view.operation?.action === 'start' ? 'Starting monitoring…' :
                     automatic ? 'Waiting to start monitoring.' : '');
             const limit = state.total > state.items.length ? `Showing latest ${state.items.length}.` : '';
-            const output = savesAutoNotes ? 'New errors are saved as AutoNotes.' : '';
+            const findings = view === networkErrors && slowNetworkLimit ? 'errors and slow requests' : view.plural;
+            const output = savesAutoNotes ? `New ${findings} are saved as AutoNotes.` : '';
             view.status.textContent = [status, output, count, limit].filter(Boolean).join(' ');
             updateRows(view, state.items);
         }
@@ -257,7 +264,8 @@
         saveButton.disabled = saving || selected.size === 0;
     }
 
-    function noteButton(text, context) {
+    function noteButton(kind, finding) {
+        const {text, ...context} = captureFindingNote(kind, finding);
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Add to Note Draft';
@@ -265,7 +273,8 @@
         return button;
     }
 
-    function renderTrafficMatch({id, rule, traffic: {direction, method, resource, requestUrl, pageUrl, time, statusCode, contentType}, location, excerpt}) {
+    function renderTrafficMatch(match) {
+        const {id, rule, traffic: {direction, method, resource, requestUrl, time, statusCode, contentType}, location, excerpt} = match;
         const item = document.createElement('li');
         const label = document.createElement('label');
         const checkbox = document.createElement('input');
@@ -294,8 +303,7 @@
         snippet.append(excerpt.before, highlight, excerpt.after);
         details.append(summary, request, bodyInfo, snippet);
 
-        item.append(label, noteButton(`Traffic Monitor match for ${rule.name}\n${destination}\n${location}\nObserved at ${time}`,
-            {pageUrl, resourceUrl: resource, findingSource: 'traffic', observedAt: time}), details);
+        item.append(label, noteButton('traffic', match), details);
         return item;
     }
 
@@ -307,7 +315,7 @@
         const httpStatus = /^HTTP (\d{3})(?:\s+(.*))?$/.exec(error.problem);
         const code = document.createElement('code');
         code.className = 'report-status';
-        code.textContent = httpStatus?.[1] ?? 'Failed';
+        code.textContent = error.slow ? 'Slow' : httpStatus?.[1] ?? 'Failed';
         row.insertCell().append(code);
         const request = document.createElement('span');
         request.textContent = `${error.method} ${url.host}${url.pathname}`;
@@ -322,17 +330,14 @@
             summary.append(reasonLabel);
         }
         const evidence = document.createElement('pre');
-        const text = formatNetworkError(error);
-        evidence.textContent = text;
-        details.append(evidence, noteButton(text, {
-            pageUrl: error.topPageUrl || error.pageUrl, resourceUrl: error.requestUrl,
-            findingSource: 'network-errors', observedAt: error.time
-        }));
+        evidence.textContent = formatNetworkError(error);
+        details.append(evidence, noteButton('network-errors', error));
         cell.append(details);
         return row;
     }
 
-    function renderConsoleEntry({level, message, location, stack, time, pageUrl}) {
+    function renderConsoleEntry(entry) {
+        const {level, message, location, stack, time} = entry;
         const item = document.createElement('li');
         const details = document.createElement('details');
         const summary = document.createElement('summary');
@@ -343,8 +348,7 @@
         const evidence = document.createElement('pre');
         evidence.textContent = [message, stack].filter(Boolean).join('\n\n');
         details.append(summary, source, evidence);
-        item.append(details, noteButton([`Console Monitor · ${level}`, message, location, `Observed at ${time}`, stack]
-            .filter(Boolean).join('\n'), {pageUrl, findingSource: 'console', observedAt: time}));
+        item.append(details, noteButton('console', entry));
         return item;
     }
 }

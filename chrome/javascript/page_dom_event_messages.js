@@ -354,7 +354,7 @@ function addEventListeners() {
    window.addEventListener("input", eventListeners.input, true);
    window.addEventListener("click", eventListeners.click, true);
    window.addEventListener("resize", eventListeners.resize, false);
-   window.addEventListener("scroll", eventListeners.scroll, false);
+   window.addEventListener("scroll", eventListeners.scroll, {passive: true});
    window.addEventListener("dblclick", eventListeners.dblclick, false);
 }
 

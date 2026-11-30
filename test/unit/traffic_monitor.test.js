@@ -139,7 +139,7 @@ function openMonitor(inDevTools = true, savedRules = [], environment = captureEn
   const appendToNoteDraft = vi.fn()
   const devtools = inDevTools ? {inspectedWindow: {tabId: 7}} : undefined
   const {chrome} = environment
-  runInNewContext(`${rulesScript}\n${reportScript}\n${monitorTabsScript}\n${monitorScript}`,
+  runInNewContext(`${optionsScript}\n${rulesScript}\n${reportScript}\n${monitorTabsScript}\n${monitorScript}`,
     {document, appendToMonitorNoteDraft: appendToNoteDraft, URL, chrome: {...chrome, devtools}})
 
   return {
@@ -516,6 +516,49 @@ it('reports network errors independently of Traffic while sharing the Network do
   await vi.waitFor(() => expect(panel.matches.childElementCount).toBe(1))
 })
 
+it('reports completed requests over the configured limit and updates a running monitor', async () => {
+  const environment = captureEnvironment([], {networkSlowRequestMs: 1000, networkErrorsIgnoredUrls: '?/ignored'})
+  const panel = openMonitor(false, [], environment)
+  const {chrome, emit} = environment
+  await vi.waitFor(() => expect(panel.networkToggle.disabled).toBe(false))
+  panel.networkToggle.click()
+  await vi.waitFor(() => expect(panel.networkToggle.textContent).toBe('Stop Monitoring'))
+
+  const page = 'https://staging.example.test/'
+  const base = 'https://api.example.test/'
+  const complete = (path, duration, status = 200) => {
+    emit('Network.requestWillBeSent', {requestId: path, timestamp: 10, documentURL: page, type: 'Fetch',
+      request: {method: 'GET', url: base + path}})
+    emit('Network.responseReceived', {requestId: path, timestamp: 10.1, response: {status}})
+    emit('Network.loadingFinished', {requestId: path, timestamp: 10 + duration})
+  }
+  complete('quick', 0.5)
+  complete('exactly-at-limit', 1)
+  complete('ignored', 3)
+  complete('error', 2, 503)
+  complete('slow', 1.5)
+  await vi.waitFor(() => expect(panel.networkStatus.textContent).toBe('1 error, 1 slow request'))
+  expect(panel.networkResults.childElementCount).toBe(2)
+  expect(panel.networkResults.firstElementChild.querySelector('code').textContent).toBe('Slow')
+  expect(panel.networkResults.firstElementChild.textContent).toContain('1500 ms (limit 1000 ms)')
+  panel.networkResults.firstElementChild.querySelector('button').click()
+  expect(panel.appendToNoteDraft).toHaveBeenCalledWith(expect.stringContaining('Slow Network Request · 1500 ms (limit 1000 ms)'),
+    expect.objectContaining({pageUrl: page, resourceUrl: `${base}slow`, findingSource: 'network-errors'}))
+
+  const writes = chrome.storage.session.set.mock.calls.length
+  environment.setOptions({networkSlowRequestMs: 2000})
+  await vi.waitFor(() => expect(chrome.storage.session.set.mock.calls.length).toBeGreaterThan(writes))
+  complete('under-new-limit', 1.5)
+  complete('over-new-limit', 2.5)
+  await vi.waitFor(() => expect(panel.networkStatus.textContent).toBe('1 error, 2 slow requests'))
+  expect(panel.networkResults.firstElementChild.textContent).toContain('2500 ms (limit 2000 ms)')
+  expect(chrome.debugger.attach).toHaveBeenCalledOnce()
+  expect(chrome.debugger.detach).not.toHaveBeenCalled()
+
+  panel.networkClear.click()
+  await vi.waitFor(() => expect(panel.networkStatus.textContent).toBe('0 errors, 0 slow requests'))
+})
+
 it('saves automatic network errors as AutoNotes and switches to reports without restarting', async () => {
   const environment = captureEnvironment([], {
     autoNetworkErrors: true, networkErrorsOutput: 'notes', networkErrorsIgnoredUrls: '?/ignored'
@@ -537,12 +580,72 @@ it('saves automatic network errors as AutoNotes and switches to reports without 
   })
   expect(panel.networkResults.childElementCount).toBe(0)
 
+  const writes = chrome.storage.session.set.mock.calls.length
+  environment.setOptions({autoNetworkErrors: true, networkErrorsOutput: 'notes', networkSlowRequestMs: 1000})
+  await vi.waitFor(() => expect(chrome.storage.session.set.mock.calls.length).toBeGreaterThan(writes))
+  emit('Network.requestWillBeSent', {requestId: 'slow', request, timestamp: 10})
+  emit('Network.responseReceived', {requestId: 'slow', response: {status: 200}})
+  emit('Network.loadingFinished', {requestId: 'slow', timestamp: 11.5})
+  expect(saveNoteFromMessage).toHaveBeenCalledWith(expect.stringContaining('@AutoNote Slow Network Request · 1500 ms'),
+    expect.objectContaining({resourceUrl: request.url}))
+  expect(panel.networkResults.childElementCount).toBe(0)
+
   environment.setOptions({autoNetworkErrors: true, networkErrorsOutput: 'report'})
   await vi.waitFor(() => expect(panel.networkStatus.textContent).toBe('0 errors'))
   emit('Network.requestWillBeSent', {requestId: '2', request})
   emit('Network.responseReceived', {requestId: '2', response: {status: 404}})
   await vi.waitFor(() => expect(panel.networkResults.childElementCount).toBe(1))
-  expect(saveNoteFromMessage).toHaveBeenCalledOnce()
+  expect(saveNoteFromMessage).toHaveBeenCalledTimes(2)
+  expect(chrome.debugger.attach).toHaveBeenCalledOnce()
+  expect(chrome.debugger.detach).not.toHaveBeenCalled()
+})
+
+it('saves automatic Traffic and Console findings as AutoNotes and changes their output independently', async () => {
+  const options = {autoTrafficMonitoring: true, autoConsoleLogging: true, trafficOutput: 'notes', consoleOutput: 'notes'}
+  const environment = captureEnvironment([{name: 'Fixture match', text: 'example-marker'}], options)
+  const panel = openMonitor(false, [], environment)
+  const {chrome, emit, finish, saveNoteFromMessage} = environment
+  const consoleWarning = value => emit('Runtime.consoleAPICalled', {type: 'warning', args: [{value}], timestamp: Date.now()})
+  const trafficMatch = () => {
+    const entry = trafficEntry('example-marker')
+    entry.getContent.mockImplementation(callback => callback('example-marker', ''))
+    finish(entry)
+  }
+  await vi.waitFor(() => {
+    expect(panel.status.textContent).toContain('New matches are saved as AutoNotes.')
+    expect(panel.consoleStatus.textContent).toContain('New entries are saved as AutoNotes.')
+  })
+  consoleWarning('Console warning in a note')
+  trafficMatch()
+  await vi.waitFor(() => expect(saveNoteFromMessage).toHaveBeenCalledTimes(3))
+  expect(saveNoteFromMessage).toHaveBeenCalledWith(expect.stringContaining('@AutoNote Console Monitor · console.warn\nConsole warning in a note'),
+    expect.objectContaining({pageUrl: 'https://staging.example.test/'}))
+  const trafficNotes = saveNoteFromMessage.mock.calls.filter(([text]) => text.startsWith('@AutoNote Traffic Monitor'))
+  expect(trafficNotes.map(([text]) => text)).toEqual([
+    expect.stringContaining('Request · POST'),
+    expect.stringContaining('Response · POST')
+  ])
+  expect(await trafficNotes[0][1].metadata).toMatchObject({findingSource: 'traffic', observedAt: expect.any(String)})
+  expect(panel.matches.childElementCount).toBe(0)
+  expect(panel.consoleResults.childElementCount).toBe(0)
+  await vi.waitFor(async () => {
+    const {['observatron-capture:7']: captured} = await chrome.storage.session.get('observatron-capture:7')
+    expect(captured.traffic.recentAutoNotes).toHaveLength(2)
+    expect(captured.console.recentAutoNotes).toMatchObject([{source: 'console', detail: 'Console warning in a note'}])
+  })
+
+  environment.setOptions({...options, trafficOutput: 'report'})
+  await vi.waitFor(() => expect(panel.status.textContent).toBe('0 matches'))
+  trafficMatch()
+  consoleWarning('Console still writes notes')
+  await vi.waitFor(() => expect(panel.matches.childElementCount).toBe(2))
+  expect(panel.consoleResults.childElementCount).toBe(0)
+  expect(saveNoteFromMessage).toHaveBeenCalledTimes(4)
+
+  saveNoteFromMessage.mockRejectedValueOnce(new Error('Storage unavailable'))
+  consoleWarning('Keep this warning if saving fails')
+  await vi.waitFor(() => expect(panel.consoleResults.textContent).toContain('Keep this warning if saving fails'))
+  expect(panel.consoleStatus.textContent).toContain('Could not save an AutoNote. Storage unavailable')
   expect(chrome.debugger.attach).toHaveBeenCalledOnce()
   expect(chrome.debugger.detach).not.toHaveBeenCalled()
 })

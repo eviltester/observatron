@@ -89,6 +89,7 @@ function buildOptionsUI(containerId) {
     `);
 
     const reviews = addOptionsGroup(container, 'Reviews on page load', `
+        <h3>Automatic reviews</h3>
         <label><input type="checkbox" id="onpageloaddetecthtmlcomments"> Detect HTML comments</label>
         <label><input type="checkbox" id="onpageloadaccessibilityreview"> Run accessibility review</label>
         <label><input type="checkbox" id="onreportbrokenlinks"> Check broken links</label>
@@ -101,16 +102,23 @@ function buildOptionsUI(containerId) {
     `);
 
     const monitors = addOptionsGroup(container, 'Live monitors', `
+        <h3>Automatic monitoring</h3>
         <label><input type="checkbox" id="auto-console-logging"> Console logging</label>
         <label><input type="checkbox" id="auto-traffic-monitoring"> Traffic monitoring</label>
         <label><input type="checkbox" id="auto-network-errors"> Network errors</label>
+        <label class="options-field">Slow requests over (ms)
+            <input id="network-slow-request-ms" type="number" min="1" max="9007199254740991" step="1" placeholder="e.g. 2000" aria-describedby="network-slow-request-help">
+        </label>
+        <p id="network-slow-request-help">Leave blank to disable slow request alerts. Applies when the Network Errors monitor is running.</p>
     `);
     for (const [group, id, name, label, notesLabel, reportLabel] of [
         [reviews, 'onpageloaddetecthtmlcomments', 'html-comments-output', 'HTML comment output', 'Log comments as AutoNotes', 'Log as HTML Comments Report'],
         [reviews, 'onpageloadaccessibilityreview', 'accessibility-output', 'Accessibility review output', 'Log accessibility findings as AutoNotes', 'Log as Accessibility Report'],
         [reviews, 'onreportbrokenlinks', 'broken-links-output', 'Broken links output', 'Log broken links as AutoNotes', 'Log as Broken Links Report'],
         [reviews, 'onreportbrokenimages', 'broken-images-output', 'Broken images output', 'Log broken images as AutoNotes', 'Log as Broken Images Report'],
-        [monitors, 'auto-network-errors', 'network-errors-output', 'Network Errors output', 'Log network errors as AutoNotes', 'Log as Network Errors Report']
+        [monitors, 'auto-console-logging', 'console-output', 'Console output', 'Log console findings as AutoNotes', 'Log as Console Report'],
+        [monitors, 'auto-traffic-monitoring', 'traffic-output', 'Traffic output', 'Log traffic findings as AutoNotes', 'Log as Traffic Report'],
+        [monitors, 'auto-network-errors', 'network-errors-output', 'Network Errors output', 'Log network findings as AutoNotes', 'Log as Network Errors Report']
     ]) {
         const input = group.querySelector('#' + id);
         input.parentElement.after(reviewOutputChoices(input, name, label, notesLabel, reportLabel));
@@ -134,6 +142,17 @@ function buildOptionsUI(containerId) {
     pageAudits.querySelector('#use-compatibility-2025-baseline').addEventListener('click', () => {
         showCompatibilityVersions(compatibility2025Baseline);
     });
+
+    addOptionsGroup(container, 'Actions History', `
+        <label class="options-field">Maximum actions across tabs
+            <input id="actions-history-limit" type="number" min="0" step="1" placeholder="Automatic"
+                aria-describedby="actions-history-help actions-history-capacity">
+        </label>
+        <p id="actions-history-help">Leave blank to use the available session storage. Set a lower limit or enter 0 to turn off and clear the history.</p>
+        <p id="actions-history-capacity"></p>
+        <p id="extension-session-usage"></p>
+    `);
+    showActionsHistoryCapacity(container);
 
     addOptionsGroup(container, 'Page event logging', `
         <label><input type="checkbox" id="onpostformsubmit"> Log POST form contents to a file</label>
@@ -168,6 +187,63 @@ function buildOptionsUI(containerId) {
     }
     footer.append(defaultsBtn);
     container.append(footer);
+}
+
+function showActionsHistoryCapacity(container) {
+    const input = container.querySelector('#actions-history-limit');
+    const group = input.closest('details');
+    const capacity = container.querySelector('#actions-history-capacity');
+    const usage = container.querySelector('#extension-session-usage');
+    let stats;
+    let refreshTimer;
+    let refreshId = 0;
+
+    function renderCapacity() {
+        if (!stats || !input.validity.valid) return;
+        const {total, estimatedCapacity} = stats;
+        const limit = actionsHistoryLimit(input.valueAsNumber);
+        const saved = `${total.toLocaleString()} actions in memory.`;
+        if (limit !== null && limit < total) {
+            capacity.textContent = `${saved} Saving this limit removes the oldest ${(total - limit).toLocaleString()}.`;
+        } else if (limit === 0) {
+            capacity.textContent = 'Actions History is off at this limit.';
+        } else if (estimatedCapacity === null) {
+            capacity.textContent = `${saved} The storage estimate appears after the first action.`;
+        } else {
+            const effectiveLimit = Math.min(limit ?? Infinity, estimatedCapacity);
+            capacity.textContent = `${saved} Estimated capacity ${effectiveLimit.toLocaleString()} total, with room for ${(effectiveLimit - total).toLocaleString()} more before the oldest are replaced.`;
+        }
+    }
+
+    function refresh() {
+        if (!group.open || container.hidden || refreshTimer !== undefined) return;
+        refreshTimer = setTimeout(async () => {
+            refreshTimer = undefined;
+            const id = ++refreshId;
+            try {
+                const history = await chrome.runtime.sendMessage({method: 'readActionsHistory', summary: true});
+                if (id !== refreshId) return;
+                if (history?.error || !history) throw new Error('Actions History is unavailable.');
+                stats = history;
+                renderCapacity();
+                const formatBytes = bytes => {
+                    if (bytes < 1024) return `${bytes} B`;
+                    const [unit, divisor] = bytes < 1024 ** 2 ? ['KiB', 1024] : ['MiB', 1024 ** 2];
+                    return `${(bytes / divisor).toLocaleString(undefined, {maximumFractionDigits: 2})} ${unit}`;
+                };
+                usage.textContent = `Chrome session storage uses ${formatBytes(stats.used)} of ${formatBytes(stats.quota)}. History uses ${formatBytes(stats.historyBytes)}.`;
+            } catch {
+                if (id === refreshId) capacity.textContent = 'Usage is unavailable.';
+            }
+        }, 200);
+    }
+
+    input.addEventListener('input', renderCapacity);
+    group.addEventListener('toggle', refresh);
+    new MutationObserver(refresh).observe(container, {attributeFilter: ['hidden']});
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'session' || (area === 'local' && changes.observatron)) refresh();
+    });
 }
 
 function addOptionsGroup(container, label, markup) {
@@ -210,8 +286,12 @@ function showReviewOutput(name, output, enabled) {
 }
 
 function buildNetworkIgnoreOptions(container) {
+    const section = document.createElement('section');
+    section.className = 'options-network-ignores';
     const heading = document.createElement('h3');
+    heading.id = 'url-ignore-heading';
     heading.textContent = 'URL Ignore Lists';
+    section.setAttribute('aria-labelledby', heading.id);
     const description = document.createElement('p');
     description.id = 'url-ignore-instructions';
     description.textContent = 'Enter one pattern per line. Saved patterns apply to manual and automatic monitoring.';
@@ -222,7 +302,7 @@ function buildNetworkIgnoreOptions(container) {
         <li><code>?/health</code> matches anywhere in the request URL.</li>
         <li><code>* ^https://[^/]+/health$</code> uses a JavaScript regular expression.</li>
     </ul>`;
-    container.append(heading, description, details);
+    section.append(heading, description, details);
     for (const [kind, label] of Object.entries(networkMonitorLabels)) {
         const field = document.createElement('label');
         const input = document.createElement('textarea');
@@ -230,15 +310,17 @@ function buildNetworkIgnoreOptions(container) {
         input.rows = 4;
         input.spellcheck = false;
         input.setAttribute('aria-describedby', description.id);
-        field.append(`${label} ignored URLs`, document.createElement('br'), input);
-        container.append(field, document.createElement('br'));
+        field.append(`${label} ignored URLs`, input);
+        section.append(field);
     }
+    container.append(section);
 }
 
 function buildSavedTrafficRulesUI(container) {
     const section = document.createElement('section');
+    section.setAttribute('aria-labelledby', 'saved-traffic-rules-heading');
     section.innerHTML = `
-        <h3>Saved Traffic Rules</h3>
+        <h3 id="saved-traffic-rules-heading">Saved Traffic Rules</h3>
         <p>These rules are available the next time you start Traffic Monitor.</p>
         <form>
             <label for="saved-traffic-rule-input">New rules (one per line)</label>
@@ -398,9 +480,13 @@ function readOptionsForm() {
     newOptions.compatibilityBrowserVersions = Object.fromEntries([...document.querySelectorAll('[data-compatibility-version]')]
         .filter(select => select.value).map(select => [select.dataset.compatibilityVersion, select.value]));
     newOptions.autoConsoleLogging = document.getElementById('auto-console-logging').checked;
+    newOptions.consoleOutput = document.querySelector('input[name="console-output"]:checked').value;
     newOptions.autoTrafficMonitoring = document.getElementById('auto-traffic-monitoring').checked;
+    newOptions.trafficOutput = document.querySelector('input[name="traffic-output"]:checked').value;
     newOptions.autoNetworkErrors = document.getElementById('auto-network-errors').checked;
     newOptions.networkErrorsOutput = document.querySelector('input[name="network-errors-output"]:checked').value;
+    const slowRequestLimit = document.getElementById('network-slow-request-ms');
+    newOptions.networkSlowRequestMs = slowRequestLimit.validity.valid ? networkSlowRequestLimit(slowRequestLimit.valueAsNumber) : null;
     for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
         newOptions[option] = document.getElementById(`saved-${kind}-ignored-urls`).value;
     }
@@ -411,6 +497,10 @@ function readOptionsForm() {
     newOptions.setOnPageMutation(document.getElementById('onpagemutation').checked);
     newOptions.setOnInputChanges(document.getElementById('oninputchanges').checked);
     newOptions.setOnClickEvents(document.getElementById('onclickevents').checked);
+    const historyLimit = document.getElementById('actions-history-limit');
+    newOptions.actionsHistoryLimit = historyLimit.validity.badInput || !historyLimit.validity.valid ||
+        (historyLimit.value !== '' && actionsHistoryLimit(historyLimit.valueAsNumber) === null)
+        ? undefined : actionsHistoryLimit(historyLimit.valueAsNumber);
 
     newOptions.setScrollingTimeoutMilliseconds(document.getElementById('scrolling_timeout').value);
     newOptions.setResizeTimeoutMilliseconds(document.getElementById('resize_timeout').value);
@@ -452,6 +542,20 @@ async function saveOptions(edits = editedOptions()) {
     const status = document.getElementById('status');
     const focused = document.activeElement;
     clearTimeout(optionsStatusTimer);
+    if (Object.hasOwn(edits, 'actionsHistoryLimit') && edits.actionsHistoryLimit === undefined) {
+        const input = document.getElementById('actions-history-limit');
+        status.textContent = 'Enter a whole number of at least 0 for Actions History or leave it blank for automatic capacity.';
+        input.closest('details').open = true;
+        input.focus();
+        return false;
+    }
+    if (edits.networkSlowRequestMs === null) {
+        const input = document.getElementById('network-slow-request-ms');
+        status.textContent = 'Enter a positive whole number of milliseconds, or leave it blank.';
+        input.closest('details').open = true;
+        input.focus();
+        return false;
+    }
     const invalidAuditSetting = container.querySelector('[data-performance-limit]:invalid');
     if (invalidAuditSetting) {
         status.textContent = 'Enter a resource size limit of 1 to 1048576 KiB, or leave it blank.';
@@ -540,9 +644,12 @@ function displayObservatronOptionsOnGUI(options){
     }
     showCompatibilityVersions(options.compatibilityBrowserVersions);
     document.getElementById('auto-console-logging').checked = options.autoConsoleLogging;
+    showReviewOutput('console-output', options.consoleOutput, options.autoConsoleLogging);
     document.getElementById('auto-traffic-monitoring').checked = options.autoTrafficMonitoring;
+    showReviewOutput('traffic-output', options.trafficOutput, options.autoTrafficMonitoring);
     document.getElementById('auto-network-errors').checked = options.autoNetworkErrors;
     showReviewOutput('network-errors-output', options.networkErrorsOutput, options.autoNetworkErrors);
+    document.getElementById('network-slow-request-ms').value = networkSlowRequestLimit(options.networkSlowRequestMs) || '';
     for (const [kind, option] of Object.entries(networkIgnoreOptions)) {
         document.getElementById(`saved-${kind}-ignored-urls`).value = options[option];
     }
@@ -553,6 +660,7 @@ function displayObservatronOptionsOnGUI(options){
     document.getElementById('onpagemutation').checked = options.onPageMutation;
     document.getElementById('oninputchanges').checked = options.onInputChanges;
     document.getElementById('onclickevents').checked = options.onClickEvents;
+    document.getElementById('actions-history-limit').value = actionsHistoryLimit(options.actionsHistoryLimit) ?? '';
     document.getElementById('filepath').value = options.filepath;
     document.getElementById('fileprefix').value = options.fileprefix;
     document.getElementById('sessionname').value = options.sessionName;

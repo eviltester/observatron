@@ -23,7 +23,9 @@ function handleCaptureCommand(request, sender, sendResponse) {
         if (action === 'clear') {
             if (kind === 'traffic' && session.traffic) session.traffic.revision++;
             report.items.length = 0;
+            delete report.recentAutoNotes;
             report.total = 0;
+            if (kind === 'network-errors') report.slowTotal = 0;
         }
     }).then(report => sendResponse({success: true, report}), error => sendResponse({error: error.message}));
     return true;
@@ -69,7 +71,7 @@ function syncAutomaticCapture(tabId) {
             if (!observatron[option]) {
                 if (report.automatic) await stopCapture(session, kind);
                 report.automatic = false;
-                if (kind === 'network-errors') report.output = 'report';
+                report.output = 'report';
                 delete session.automatic[kind];
                 continue;
             }
@@ -77,7 +79,7 @@ function syncAutomaticCapture(tabId) {
 
             const rules = kind === 'traffic' ? await getSavedTrafficRules() : undefined;
             const configuration = rules ? JSON.stringify(rules) : true;
-            if (kind === 'network-errors') report.output = observatron.networkErrorsOutput === 'notes' ? 'notes' : 'report';
+            report.output = observatron[captureOutputOptions[kind]] === 'notes' ? 'notes' : 'report';
             if (report.running && session.automatic[kind] === configuration) continue;
             report.automatic = true;
             session.automatic[kind] = configuration;
@@ -101,21 +103,25 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const setting = changes.observatron;
     const toggled = setting && Object.values(automaticCaptureOptions).some(option =>
         Boolean(setting.oldValue?.[option]) !== Boolean(setting.newValue?.[option]));
-    const outputChanged = setting && setting.oldValue?.networkErrorsOutput !== setting.newValue?.networkErrorsOutput;
+    const outputChanged = setting && Object.values(captureOutputOptions).some(option =>
+        setting.oldValue?.[option] !== setting.newValue?.[option]);
+    const slowLimitChanged = setting && setting.oldValue?.networkSlowRequestMs !== setting.newValue?.networkSlowRequestMs;
     const ignoresChanged = setting && Object.values(networkIgnoreOptions).some(key =>
         setting.oldValue?.[key] !== setting.newValue?.[key]);
     const scopeChanged = setting && ['limitObservedDomains', 'observedDomains'].some(key =>
         setting.oldValue?.[key] !== setting.newValue?.[key]);
-    if (!toggled && !outputChanged && !ignoresChanged && !scopeChanged && !changes[savedTrafficRulesKey]) return;
+    if (!toggled && !outputChanged && !slowLimitChanged && !ignoresChanged && !scopeChanged && !changes[savedTrafficRulesKey]) return;
     for (const session of captureSessions.values()) {
         if (scopeChanged) setCaptureScope(session, setting.newValue);
-        if (scopeChanged || Object.keys(session.automatic).length || (ignoresChanged && isCaptureDomainActive(session, 'Network'))) {
+        if (scopeChanged || slowLimitChanged || Object.keys(session.automatic).length || (ignoresChanged && isCaptureDomainActive(session, 'Network'))) {
             void syncAutomaticCapture(session.tabId).catch(() => {});
         }
     }
 });
 
 async function startCapture(session, {kind, text, includeSaved, savedRules, ignoredUrls = ''}, savedOptions) {
+    const report = session.report[kind];
+    if (!report.automatic) report.output = 'report';
     const observatron = savedOptions ?? (await chrome.storage.local.get('observatron')).observatron ?? {};
     const tab = await chrome.tabs.get(session.tabId);
     session.pageUrl = tab.pendingUrl || session.pageUrl || tab.url;
@@ -153,7 +159,6 @@ async function startCapture(session, {kind, text, includeSaved, savedRules, igno
     try {
         if (enableDomain) await chrome.debugger.sendCommand(root, `${domain}.enable`);
         if (session.targets !== targets || session.closed) throw new Error('Chrome ended the debugger session.');
-        const report = session.report[kind];
         report.running = true;
         report.error = '';
         if (!report.automatic) {
@@ -319,13 +324,45 @@ function addCaptureResults(session, kind, items) {
     if (!items.length || session.closed) return;
     const report = session.report[kind];
     report.total += items.length;
+    if (kind === 'network-errors') report.slowTotal = (report.slowTotal ?? 0) + items.filter(item => item.slow).length;
     report.items.unshift(...items.reverse().map(item => ({...item, id: crypto.randomUUID()})));
     report.items.length = Math.min(captureResultLimit, report.items.length);
+    scheduleCaptureReportWrite(session);
+}
+
+function scheduleCaptureReportWrite(session) {
     if (session.flushTimer === undefined) {
         session.flushTimer = setTimeout(() => {
             writeCaptureReport(session).catch(error => console.warn('Could not update monitor results:', error.message));
         }, 120);
     }
+}
+
+function publishCaptureFindings(session, kind, items) {
+    if (!items.length || session.closed) return;
+    const report = session.report[kind];
+    if (report.output !== 'notes') {
+        addCaptureResults(session, kind, items);
+        return;
+    }
+
+    const recent = report.recentAutoNotes ??= [];
+    for (const item of items) {
+        const summary = recentMonitorEvent(kind, item);
+        recent.unshift(summary);
+        const {text, pageUrl, resourceUrl, findingSource, observedAt} = captureFindingNote(kind, item);
+        void saveNoteFromMessage(`@AutoNote ${text}`, {
+            pageUrl, resourceUrl,
+            metadata: readNoteViewport(session.tabId, pageUrl).then(view => ({...view, findingSource, observedAt}))
+        }).catch(error => {
+            const index = recent.indexOf(summary);
+            if (index !== -1) recent.splice(index, 1);
+            report.error = `Could not save an AutoNote. ${error.message}`;
+            addCaptureResults(session, kind, [item]);
+        });
+    }
+    recent.length = Math.min(captureResultLimit, recent.length);
+    scheduleCaptureReportWrite(session);
 }
 
 chrome.tabs.onRemoved.addListener(tabId => {
@@ -385,7 +422,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     } else if (session.consoleSince !== undefined && params?.timestamp >= session.consoleSince) {
         const item = consoleCaptureResult(method, params);
         if (item && !item.location.startsWith(chrome.runtime.getURL(''))) {
-            addCaptureResults(session, 'console', [{...item, pageUrl: session.pageUrl}]);
+            publishCaptureFindings(session, 'console', [{...item, pageUrl: session.pageUrl}]);
         }
     }
 });
@@ -426,7 +463,7 @@ function handleNetworkError(session, method, params, key) {
         requests.delete(key);
         if (/^https?:\/\//i.test(params.request.url) && !shouldIgnoreUrl(run, params.request.url)) {
             requests.set(key, {method: params.request.method, requestUrl: params.request.url,
-                pageUrl: params.documentURL, topPageUrl: session.pageUrl, resourceType: params.type});
+                pageUrl: params.documentURL, topPageUrl: session.pageUrl, resourceType: params.type, startedAt: params.timestamp});
         }
         return;
     }
@@ -434,32 +471,28 @@ function handleNetworkError(session, method, params, key) {
     const request = requests.get(key);
     if (!request) return;
     let problem;
-    if (method === 'Network.responseReceived' && params.response.status >= 400 && params.response.status < 600) {
+    let slow;
+    if (method === 'Network.responseReceived') {
         const {status, statusText} = params.response;
-        problem = `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
+        if (status >= 400 && status < 600) problem = `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
+        else request.statusCode = status;
     } else if (method === 'Network.loadingFailed' && (!params.canceled || params.blockedReason || params.corsErrorStatus)) {
         problem = [params.errorText || 'Request failed', params.blockedReason, params.corsErrorStatus?.corsError]
             .filter(Boolean).join(' · ');
+    } else if (method === 'Network.loadingFinished') {
+        const limit = networkSlowRequestLimit(session.scopeSettings.networkSlowRequestMs);
+        const duration = Math.round((params.timestamp - request.startedAt) * 1000);
+        if (limit && Number.isFinite(duration) && duration > limit) {
+            slow = true;
+            problem = `${duration} ms (limit ${limit} ms)`;
+        }
     }
     if (problem || method === 'Network.loadingFinished' || method === 'Network.loadingFailed') requests.delete(key);
     if (!problem || shouldIgnoreUrl(run, request.requestUrl)) return;
 
-    const item = {...request, resourceType: params.type || request.resourceType, problem, time: new Date().toISOString()};
-    const report = session.report['network-errors'];
-    if (report.output === 'notes') {
-        const pageUrl = item.topPageUrl || item.pageUrl;
-        void saveNoteFromMessage(`@AutoNote ${formatNetworkError(item)}`, {
-            pageUrl, resourceUrl: item.requestUrl,
-            metadata: readNoteViewport(session.tabId, pageUrl).then(view => ({
-                ...view, findingSource: 'network-errors', observedAt: item.time
-            }))
-        }).catch(error => {
-            report.error = `Could not save a Network Error AutoNote: ${error.message}`;
-            addCaptureResults(session, 'network-errors', [item]);
-        });
-    } else {
-        addCaptureResults(session, 'network-errors', [item]);
-    }
+    const {startedAt, ...details} = request;
+    const item = {...details, resourceType: params.type || request.resourceType, problem, slow, time: new Date().toISOString()};
+    publishCaptureFindings(session, 'network-errors', [item]);
 }
 
 function captureContentType(headers) {
@@ -477,12 +510,12 @@ async function scanCapturedRequest(session, run, source, requestId, request, rea
     const body = readResponse ? sendCaptureCommand(source, 'Network.getResponseBody', {requestId}) : undefined;
     const postData = await request.postData;
     if (!current()) return;
-    addCaptureResults(session, 'traffic', findTrafficMatches(postData,
+    publishCaptureFindings(session, 'traffic', findTrafficMatches(postData,
         {...traffic, direction: 'Request', contentType: request.contentType}, run.rules));
 
     const response = await body;
     if (current() && response && !response.base64Encoded) {
-        addCaptureResults(session, 'traffic', findTrafficMatches(response.body, {...traffic, direction: 'Response',
+        publishCaptureFindings(session, 'traffic', findTrafficMatches(response.body, {...traffic, direction: 'Response',
             contentType: captureContentType(request.response.headers) || request.response.mimeType}, run.rules));
     }
 }

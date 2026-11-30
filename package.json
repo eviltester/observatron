@@ -1,6 +1,6 @@
 {
   "name": "observatron",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "A Chrome browser extension for exploratory testing observation",
   "main": "index.js",
   "scripts": {
