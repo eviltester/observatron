@@ -15,6 +15,9 @@ const route = location.pathname.replace(/\/$/, '');
 const sessionId = /^\/session\/([^/]+)$/.exec(route)?.[1];
 const archivePage = route === '/sessions';
 const archivesPage = route === '/archives';
+const searchPage = route === '/search';
+const comparePage = route === '/compare';
+const pageQuery = new URLSearchParams(location.search);
 if (!route) el('nav-home').setAttribute('aria-current', 'page');
 if (archivePage) {
     el('nav-sessions').setAttribute('aria-current', 'page');
@@ -26,6 +29,11 @@ if (archivePage) {
 if (archivesPage) {
     el('nav-archives').setAttribute('aria-current', 'page');
     document.title = 'Archives | Observatron Server';
+}
+if (searchPage || comparePage) {
+    const label = searchPage ? 'Search' : 'Compare';
+    el('nav-' + label.toLowerCase()).setAttribute('aria-current', 'page');
+    document.title = label + ' | Observatron Server';
 }
 let view = 'timeline';
 let selectedEvent;
@@ -43,7 +51,10 @@ let sessionListVersion;
 let triageVersion = 0;
 let triageNext;
 let triageExtended = false;
-let requestedEvent = new URLSearchParams(location.search).get('event');
+let requestedEvent = pageQuery.get('event');
+let queryOptionsLoaded = false;
+let searchNext;
+let activeComparison;
 const importPreview = el('import-preview');
 const importCopy = el('import-as-copy');
 const importButton = el('confirm-import');
@@ -112,6 +123,125 @@ const storageSize = bytes => {
 const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
 const eventLink = (session, id) => '/session/' + encodeURIComponent(session) + '?' + new URLSearchParams({event: id});
 
+async function loadQueryOptions() {
+    if (queryOptionsLoaded) return;
+    const {sessions, pairingReady: ready} = await get('sessions');
+    pairingReady = ready;
+    el('pairing').disabled = false;
+    const fields = searchPage ? [['search-session', 'session']]
+        : [['compare-baseline', 'baseline'], ['compare-candidate', 'candidate']];
+    for (const [id, parameter] of fields) {
+        const select = el(id);
+        select.append(...sessions.map(session => new Option(session.name + ' · ' + moment(session.startedAt), session.id)));
+        const value = pageQuery.get(parameter);
+        if (sessions.some(session => session.id === value)) select.value = value;
+    }
+    if (searchPage) {
+        el('search-q').value = pageQuery.get('q') ?? '';
+        const types = el('search-kind');
+        types.append(...Object.entries(labels).map(([value, name]) => new Option(name, value)));
+        const kind = pageQuery.get('kind');
+        if (Object.hasOwn(labels, kind)) types.value = kind;
+    } else {
+        if (sessions.length < 2) el('compare-prompt').textContent = 'Sync or import two sessions to compare them.';
+        updateCompareSubmit();
+    }
+    queryOptionsLoaded = true;
+}
+
+async function loadSearch(append = false) {
+    await loadQueryOptions();
+    el('search-page').hidden = false;
+    const query = new URLSearchParams(pageQuery);
+    if (!query.get('q')?.trim()) return;
+    if (append && searchNext) query.set('before', searchNext);
+    else query.delete('before');
+    const result = await get('search?' + query);
+    const list = el('search-results');
+    if (!append) list.replaceChildren();
+    for (const row of result.results) {
+        const item = element(list, 'li');
+        const link = element(item, 'a', row.title);
+        link.href = eventLink(row.sessionId, row.id);
+        element(item, 'small', [row.sessionName, labels[row.kind] || row.kind, moment(row.time), row.tab].filter(Boolean).join(' · '));
+        if (row.excerpt) element(item, 'p', row.excerpt);
+    }
+    el('search-empty').textContent = 'No captured entries match this search.';
+    el('search-empty').hidden = list.childElementCount > 0;
+    searchNext = result.next;
+    el('search-more').hidden = !searchNext;
+}
+
+function updateCompareSubmit() {
+    const baseline = el('compare-baseline').value;
+    const candidate = el('compare-candidate').value;
+    el('compare-form').querySelector('button').disabled = !baseline || !candidate || baseline === candidate;
+}
+
+function renderComparisonFindings(comparison) {
+    const category = el('compare-category').value;
+    const section = el('compare-changes');
+    section.replaceChildren();
+    for (const [key, title] of [['new', 'New'], ['recurring', 'Recurring'], ['resolved', 'Resolved']]) {
+        const groups = comparison.changes[key].filter(item => !category || category === item.category);
+        const block = element(section, 'section');
+        element(block, 'h3', title + ' (' + count(groups.length) + ')');
+        if (!groups.length) continue;
+        const list = element(block, 'ul');
+        list.className = 'comparison-findings';
+        for (const group of groups) {
+            const item = element(list, 'li');
+            element(item, 'strong', group.title);
+            element(item, 'small', [comparison.categories[group.category], group.resource].filter(Boolean).join(' · '));
+            const links = element(item, 'div');
+            links.className = 'header-actions';
+            for (const [side, label] of [['baseline', 'Baseline'], ['candidate', 'Candidate']]) {
+                if (!group[side]) continue;
+                const anchor = element(links, 'a', label + ' · ' + count(group[side].count) +
+                    (group[side].count === 1 ? ' occurrence' : ' occurrences'));
+                anchor.href = eventLink(comparison[side].id, group[side].event);
+            }
+        }
+    }
+}
+
+async function loadComparison() {
+    await loadQueryOptions();
+    el('compare-page').hidden = false;
+    const baseline = pageQuery.get('baseline');
+    const candidate = pageQuery.get('candidate');
+    if (!baseline || !candidate) return;
+    activeComparison = await get('compare?' + new URLSearchParams({baseline, candidate}));
+    const settings = el('compare-category');
+    const selectedCategory = settings.value;
+    settings.replaceChildren(new Option('All categories', ''), ...Object.entries(activeComparison.categories)
+        .map(([key, label]) => new Option(label, key)));
+    settings.value = selectedCategory;
+    const table = el('compare-totals');
+    table.querySelectorAll('thead, tbody').forEach(part => part.remove());
+    const headings = element(element(table, 'thead'), 'tr');
+    element(headings, 'th', 'Event type').scope = 'col';
+    const sides = [activeComparison.baseline, activeComparison.candidate];
+    for (const session of sides) {
+        const heading = element(headings, 'th');
+        heading.scope = 'col';
+        const link = element(heading, 'a', session.name);
+        link.href = '/session/' + session.id;
+        const environment = session.environment;
+        element(heading, 'small', [moment(session.startedAt), environment?.applicationEnvironment,
+            environment?.applicationBuild].filter(Boolean).join(' · '));
+    }
+    const body = element(table, 'tbody');
+    for (const [key, label] of [...Object.entries(labels).filter(([kind]) => kind !== 'session'), ['openBugs', 'Open bugs']]) {
+        const row = element(body, 'tr');
+        element(row, 'th', label).scope = 'row';
+        for (const session of sides) element(row, 'td', count(key === 'openBugs' ? session.openBugs : session.counts[key] ?? 0));
+    }
+    el('compare-prompt').hidden = true;
+    el('comparison').hidden = false;
+    renderComparisonFindings(activeComparison);
+}
+
 async function loadSessions() {
     const {sessions, capturedBytes, storageBytes, pairingReady: keyExists, syncHealth} = await get('sessions');
     pairingReady = Boolean(keyExists);
@@ -162,6 +292,7 @@ async function loadSession() {
     el('pairing').disabled = false;
     detail.hidden = false;
     document.title = session.name + ' | Observatron Server';
+    el('compare-from-session').href = '/compare?' + new URLSearchParams({baseline: sessionId});
     el('session-title').textContent = session.name;
     el('session-meta').textContent = [sessionState(session.state), session.imported && 'Imported snapshot', moment(session.startedAt), session.environment?.browser,
         session.environment?.browserVersion, session.environment?.os, session.environment?.applicationEnvironment,
@@ -529,6 +660,13 @@ el('copy-key').addEventListener('click', async () => {
     }
 });
 el('refresh').addEventListener('click', refresh);
+el('search-more').addEventListener('click', event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    loadSearch(true).catch(showError).finally(() => { button.disabled = false; });
+});
+el('compare-form').addEventListener('change', updateCompareSubmit);
+el('compare-category').addEventListener('change', () => { if (activeComparison) renderComparisonFindings(activeComparison); });
 for (const button of views) button.addEventListener('click', () => selectView(button.dataset.view).catch(showError));
 filters.addEventListener('submit', event => { event.preventDefault(); loadEvents().catch(showError); });
 el('more').addEventListener('click', () => loadEvents(true).catch(showError));
@@ -639,6 +777,8 @@ async function refresh() {
                 catch (error) { showError(error); return; }
             }
         } else if (archivesPage) await loadArchives();
+        else if (searchPage) await loadSearch();
+        else if (comparePage) await loadComparison();
         else await loadSessions();
         showError();
     } catch (error) {
@@ -648,4 +788,4 @@ async function refresh() {
     finally { refreshing = false; }
 }
 void refresh();
-setInterval(refresh, 4000);
+if (!searchPage && !comparePage) setInterval(refresh, 4000);

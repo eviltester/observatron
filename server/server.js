@@ -13,6 +13,7 @@ import { archiveUuid as uuid, writeSessionArchive } from './session_archive.js';
 import { prepareSessionImport } from './session_import.js';
 import { createSyncHealth } from './sync_health.js';
 import { collectSessionTriage, triageCategories } from './session_triage.js';
+import { compareIssueGroups, searchExcerpt } from './session_query.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
@@ -318,12 +319,16 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return event;
     }
 
-    function sessionTriage(sessionId, parameters) {
-        const group = parameters.get('group');
+    function triageSummary(sessionId, group) {
         const events = function* () {
             for (const row of triageEvents.iterate(sessionId)) yield publicEvent(row);
         };
-        const summary = collectSessionTriage(events(), group);
+        return collectSessionTriage(events(), group);
+    }
+
+    function sessionTriage(sessionId, parameters) {
+        const group = parameters.get('group');
+        const summary = triageSummary(sessionId, group);
         const offset = Math.max(0, Math.floor(Number(parameters.get('offset'))) || 0);
         const limit = Math.max(1, Math.min(100, Math.floor(Number(parameters.get('limit'))) || 50));
         if (group) {
@@ -338,6 +343,58 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         for (const item of summary.groups) totals[item.category] = (totals[item.category] ?? 0) + item.count;
         return {groups: groups.slice(offset, offset + limit), next: offset + limit < groups.length ? offset + limit : null,
             categories: triageCategories, totals, bugs: summary.bugs};
+    }
+
+    function searchSessions(parameters) {
+        const query = parameters.get('q')?.trim();
+        if (!query || query.length > 300) fail(400, 'Enter search text up to 300 characters.');
+        const clauses = ['sessions.deleted=0', 'instr(lower(events.search), lower(?)) > 0'];
+        const args = [query];
+        const session = parameters.get('session');
+        if (session) {
+            if (!uuid.test(session)) fail(400, 'Choose a valid session.');
+            clauses.push('events.session_id=?');
+            args.push(session);
+        }
+        const kind = parameters.get('kind');
+        if (kind) {
+            if (!kinds.has(kind)) fail(400, 'Choose a valid event type.');
+            clauses.push('events.kind=?');
+            args.push(kind);
+        }
+        const before = parameters.get('before')?.split(',').map(Number);
+        if (before?.length === 2 && before.every(Number.isFinite)) {
+            clauses.push('(events.time < ? OR (events.time = ? AND events.rowid < ?))');
+            args.push(before[0], before[0], before[1]);
+        }
+        const limit = Math.max(1, Math.min(100, Math.floor(Number(parameters.get('limit'))) || 50));
+        const rows = db.prepare("SELECT events.*, json_extract(sessions.data,'$.name') AS session_name " +
+            'FROM events JOIN sessions ON sessions.id=events.session_id WHERE ' + clauses.join(' AND ') +
+            ' ORDER BY events.time DESC, events.rowid DESC LIMIT ?').all(...args, limit + 1);
+        const shown = rows.slice(0, limit);
+        const last = shown.at(-1);
+        return {results: shown.map(row => {
+            const event = publicEvent(row);
+            return {sessionId: row.session_id, sessionName: row.session_name, id: event.id, time: event.time,
+                kind: event.kind, title: event.title, tab: event.tab, excerpt: searchExcerpt(event.data, query)};
+        }), next: rows.length > limit ? last.time + ',' + last.rowid : null};
+    }
+
+    function compareSessions(parameters) {
+        const baselineId = parameters.get('baseline');
+        const candidateId = parameters.get('candidate');
+        if (!uuid.test(baselineId) || !uuid.test(candidateId) || baselineId === candidateId) fail(400, 'Choose two different sessions.');
+        const describe = (id, session, summary) => {
+            const rows = db.prepare('SELECT kind, count(*) AS count FROM events WHERE session_id=? GROUP BY kind').all(id);
+            return {id, name: session.name, startedAt: session.startedAt, environment: session.environment,
+                counts: Object.fromEntries(rows.map(({kind, count}) => [kind, count])), openBugs: summary.bugs.length};
+        };
+        const baseline = readSession(baselineId);
+        const candidate = readSession(candidateId);
+        const before = triageSummary(baselineId);
+        const after = triageSummary(candidateId);
+        return {baseline: describe(baselineId, baseline, before), candidate: describe(candidateId, candidate, after),
+            categories: triageCategories, changes: compareIssueGroups(before.groups, after.groups)};
     }
 
     function withSessionFiles(id, action) {
@@ -579,7 +636,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             const pagePath = pathname.replace(/\/$/, '');
             const sessionPage = /^\/session\/([^/]+)$/.exec(pagePath);
             const dashboardFile = dashboardFiles.get(pathname) ??
-                (['/sessions', '/archives'].includes(pagePath) || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
+                (['/sessions', '/archives', '/search', '/compare'].includes(pagePath) || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
             if (method === 'GET' && dashboardFile) {
                 const [file, type] = dashboardFile;
                 const body = await readFile(new URL('./dashboard/' + file, import.meta.url));
@@ -612,6 +669,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (method === 'POST' && pathname === '/api/v1/sync-health' && bearer) {
                 return json(response, syncHealth.heartbeat(await readJson(request, 128 * 1024)));
             }
+            if (method === 'GET' && pathname === '/api/v1/search') return json(response, searchSessions(url.searchParams));
+            if (method === 'GET' && pathname === '/api/v1/compare') return json(response, compareSessions(url.searchParams));
             if (method === 'GET' && pathname === '/api/v1/archives' && dashboard) {
                 const archives = db.prepare('SELECT data FROM archives ORDER BY archived_at DESC').all().map(row => JSON.parse(row.data));
                 return json(response, {archives, pairingReady: Boolean(pairingKey)});

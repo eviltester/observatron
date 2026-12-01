@@ -163,6 +163,8 @@ Each session page shows **Sync health** with the last successful upload, the ext
 
 Open a session’s **Triage** view to see open bugs and grouped HTTP failures, console errors and warnings, review findings, and monitor findings. Filter the groups by category or text, then expand a group for links to the individual timeline entries.
 
+Use **Search** to find text across captured events, including request URLs, retained HTTP bodies, console messages, and notes. Filter by session or event type and open the matching timeline entry. Use **Compare** to select a baseline and candidate session and see new, recurring, or resolved findings alongside capture counts. Resolved means a finding appeared in the baseline and was absent from the candidate’s capture. Restore a session from its ZIP to search or compare its archived data.
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.

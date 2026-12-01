@@ -14,6 +14,8 @@
             <a id="nav-home" href="/">Dashboard</a>
             <a id="nav-sessions" href="/sessions">Sessions</a>
             <a id="nav-archives" href="/archives">Archives</a>
+            <a id="nav-search" href="/search">Search</a>
+            <a id="nav-compare" href="/compare">Compare</a>
         </nav>
         <div class="header-actions">
             <button id="refresh" type="button">Refresh</button>
@@ -39,6 +41,34 @@
             <p id="pairing-status" role="status" hidden></p>
         </dialog>
         <p id="error" role="status" hidden></p>
+        <section id="search-page" class="archive" aria-labelledby="search-title" hidden>
+            <h2 id="search-title">Search sessions</h2>
+            <form action="/search" class="query-form">
+                <label>Search text <input id="search-q" name="q" type="search" maxlength="300" required></label>
+                <label>Session <select id="search-session" name="session"><option value="">All sessions</option></select></label>
+                <label>Event type <select id="search-kind" name="kind"><option value="">All event types</option></select></label>
+                <button type="submit">Search</button>
+            </form>
+            <p id="search-empty">Search for a URL, error, note, or captured text across sessions.</p>
+            <ol id="search-results" class="query-results"></ol>
+            <button id="search-more" type="button" hidden>Load more results</button>
+        </section>
+        <section id="compare-page" class="archive" aria-labelledby="compare-title" hidden>
+            <h2 id="compare-title">Compare sessions</h2>
+            <form action="/compare" id="compare-form" class="query-form">
+                <label>Baseline <select id="compare-baseline" name="baseline" required><option value="">Choose a session</option></select></label>
+                <label>Candidate <select id="compare-candidate" name="candidate" required><option value="">Choose a session</option></select></label>
+                <button type="submit" disabled>Compare sessions</button>
+            </form>
+            <p id="compare-prompt">Choose two sessions to compare their captured findings.</p>
+            <section id="comparison" hidden>
+                <div class="compare-table"><table id="compare-totals"><caption>Captured entries</caption></table></div>
+                <label id="compare-category-setting">Finding category <select id="compare-category">
+                    <option value="">All categories</option>
+                </select></label>
+                <div id="compare-changes"></div>
+            </section>
+        </section>
         <section class="overview" aria-labelledby="overview-title" hidden>
             <div class="overview-heading">
                 <h2 id="overview-title">Session overview</h2>
@@ -86,6 +116,7 @@
                 <div class="session-header">
                     <div><h2 id="session-title"></h2><p id="session-meta"></p></div>
                     <div class="header-actions">
+                        <a id="compare-from-session" href="/compare">Compare session</a>
                         <button id="archive" type="button" hidden>Archive session</button>
                         <button class="danger" id="delete" type="button" hidden>Delete session</button>
                     </div>

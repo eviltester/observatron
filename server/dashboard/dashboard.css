@@ -52,6 +52,20 @@ main { max-width: 1680px; margin: auto; padding: 22px clamp(14px, 3vw, 38px); }
 #archives small { display: block; }
 #import-session { margin: 10px 0; }
 #import-error { color: var(--danger); }
+.query-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-block: 12px; }
+.query-form label { display: grid; gap: 4px; min-width: 0; }
+.query-form input, .query-form select { max-width: min(310px, 100%); }
+.query-results, .comparison-findings { list-style: none; padding-inline-start: 0; }
+.query-results li, .comparison-findings li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.query-results small, .comparison-findings small { display: block; }
+.query-results p { white-space: pre-wrap; }
+.compare-table { overflow-x: auto; margin: 10px 0; }
+#compare-totals { border-collapse: collapse; text-align: start; }
+#compare-totals caption { text-align: start; font-weight: 650; }
+#compare-totals th, #compare-totals td { padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); text-align: start; }
+#compare-totals th small { display: block; font-weight: normal; }
+#compare-changes > section { margin-top: 12px; }
+.comparison-findings .header-actions { margin-top: 4px; }
 #detail { padding: clamp(13px, 2.5vw, 24px); min-width: 0; }
 .initial { margin-top: 12px; padding: clamp(15px, 3vw, 28px); }
 .initial > p { margin-top: 6px; color: var(--muted); }

@@ -367,4 +367,39 @@ test('groups repeated findings, lists only open bugs, and links to their stored 
     assert.deepEqual(older.matches.map(event => event.id), ['http-old']);
     assert.equal((await read('/events/http-new')).data.url, 'https://example.test/cart?user=second');
     assert.equal((await read('/events/note-open')).data.text, 'Checkout fails');
+
+    const other = randomUUID();
+    const next = [
+        [other, 'session', {name: 'Checkout next', state: 'finished', environment: {applicationBuild: '42'}}],
+        ['http-recurring', 'request', {...failure, url: 'https://example.test/cart?user=third',
+            responseBody: {text: 'Unique API text'}}],
+        ['http-new', 'request', {status: 503, method: 'POST', url: 'https://example.test/orders'}],
+        ['note-new', 'note', {text: 'Checkout fails in the candidate', type: 'note', status: 'closed'}]
+    ].map(([idOfEvent, kind, data], index) => ({sessionId: other, id: idOfEvent, kind, data,
+        sequence: index + 100, time: at + index + 1000}));
+    assert.equal((await request('events', {method: 'POST', headers: {Authorization: 'Bearer ' + key},
+        body: JSON.stringify({events: next})})).status, 200);
+    const query = async path => {
+        const response = await request(path, {headers: dashboard});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const newest = await query('search?q=checkout+fails&kind=note&limit=1');
+    assert.deepEqual(newest.results.map(row => row.sessionId), [other]);
+    const previous = await query('search?q=checkout+fails&kind=note&limit=1&before=' + newest.next);
+    assert.deepEqual(previous.results.map(row => row.sessionId), [id]);
+    const requestBody = await query('search?q=unique+api&session=' + other);
+    assert.equal(requestBody.results[0].excerpt, 'Unique API text');
+    const comparison = await query('compare?baseline=' + id + '&candidate=' + other);
+    assert.equal(comparison.baseline.openBugs, 1);
+    assert.equal(comparison.candidate.environment.applicationBuild, '42');
+    assert.deepEqual(comparison.changes.new.map(group => group.resource), ['https://example.test/orders']);
+    assert.deepEqual(comparison.changes.recurring.map(group => [group.baseline.count, group.candidate.count]), [[2, 1]]);
+    assert.ok(comparison.changes.resolved.some(group => group.category === 'console'));
+    assert.equal((await request('compare?baseline=' + id + '&candidate=' + id, {headers: dashboard})).status, 400);
+    for (const page of ['/search', '/compare']) assert.equal((await fetch(server.url + page)).status, 200);
+    const archived = await request(route + '/archive', {method: 'POST', headers: dashboard});
+    assert.equal(archived.status, 200);
+    const liveSearch = await query('search?q=checkout+fails&kind=note');
+    assert.deepEqual(liveSearch.results.map(row => row.sessionId), [other]);
 });
