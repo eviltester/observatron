@@ -12,6 +12,7 @@ import archiver from 'archiver';
 import { archiveUuid as uuid, writeSessionArchive } from './session_archive.js';
 import { prepareSessionImport } from './session_import.js';
 import { createSyncHealth } from './sync_health.js';
+import { collectSessionTriage, triageCategories } from './session_triage.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
@@ -230,6 +231,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
     const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
     const getRestored = db.prepare('SELECT 1 FROM restored_sessions WHERE session_id = ?');
+    const triageEvents = db.prepare("SELECT * FROM events WHERE session_id=? AND kind IN ('request','console','review','finding','note') ORDER BY time DESC, rowid DESC");
     const attachmentLocks = new Map();
     const archiving = new Set();
     const imports = new Map();
@@ -314,6 +316,28 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         event.title = titleFor(event);
         if (event.kind === 'attachment') event.ready = Boolean(getUpload.get(row.session_id, row.id)?.complete);
         return event;
+    }
+
+    function sessionTriage(sessionId, parameters) {
+        const group = parameters.get('group');
+        const events = function* () {
+            for (const row of triageEvents.iterate(sessionId)) yield publicEvent(row);
+        };
+        const summary = collectSessionTriage(events(), group);
+        const offset = Math.max(0, Math.floor(Number(parameters.get('offset'))) || 0);
+        const limit = Math.max(1, Math.min(100, Math.floor(Number(parameters.get('limit'))) || 50));
+        if (group) {
+            const {matches} = summary;
+            return {matches: matches.slice(offset, offset + limit), next: offset + limit < matches.length ? offset + limit : null};
+        }
+        const category = parameters.get('category');
+        const search = parameters.get('q')?.trim().toLowerCase();
+        const groups = summary.groups.filter(item => (!category || item.category === category) &&
+            (!search || [item.title, item.resource].some(value => typeof value === 'string' && value.toLowerCase().includes(search))));
+        const totals = {};
+        for (const item of summary.groups) totals[item.category] = (totals[item.category] ?? 0) + item.count;
+        return {groups: groups.slice(offset, offset + limit), next: offset + limit < groups.length ? offset + limit : null,
+            categories: triageCategories, totals, bugs: summary.bugs};
     }
 
     function withSessionFiles(id, action) {
@@ -698,6 +722,14 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (method === 'GET' && ['timeline', 'traffic', 'notes'].includes(resource)) {
                 if (resource !== 'timeline') url.searchParams.set('kind', resource === 'traffic' ? 'request' : 'note');
                 return json(response, listEvents(sessionId, url.searchParams));
+            }
+            if (method === 'GET' && resource === 'triage' && !id) return json(response, sessionTriage(sessionId, url.searchParams));
+            if (method === 'GET' && resource === 'events' && id && !extra) {
+                let eventId;
+                try { eventId = decodeURIComponent(id); } catch { fail(400, 'Invalid event ID.'); }
+                const row = getEvent.get(sessionId, eventId);
+                if (!row) fail(404, 'Timeline entry not found.');
+                return json(response, publicEvent(row));
             }
             if (method === 'POST' && resource === 'export' && dashboard && localDashboard) {
                 const info = await readJson(request);

@@ -161,6 +161,8 @@ From **Archives**, select **Restore session** for a stored archive, or choose a 
 
 Each session page shows **Sync health** with the last successful upload, the extension's last check-in, pending events and files, and the number of tabs capturing traffic and console messages. Select **Show capture gaps** to review why capture paused or ended. The dashboard distinguishes an offline extension from a connected session waiting for its first capture. A finished session stays live while the extension reports pending uploads.
 
+Open a session’s **Triage** view to see open bugs and grouped HTTP failures, console errors and warnings, review findings, and monitor findings. Filter the groups by category or text, then expand a group for links to the individual timeline entries.
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.

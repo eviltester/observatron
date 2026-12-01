@@ -40,6 +40,10 @@ let refreshSelectedNote = false;
 let pairingReady = false;
 let dashboardAccess;
 let sessionListVersion;
+let triageVersion = 0;
+let triageNext;
+let triageExtended = false;
+let requestedEvent = new URLSearchParams(location.search).get('event');
 const importPreview = el('import-preview');
 const importCopy = el('import-as-copy');
 const importButton = el('confirm-import');
@@ -106,6 +110,7 @@ const storageSize = bytes => {
     return bytes < 1024 ** 2 ? format.format(bytes / 1024) + ' KiB' : format.format(bytes / 1024 ** 2) + ' MiB';
 };
 const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
+const eventLink = (session, id) => '/session/' + encodeURIComponent(session) + '?' + new URLSearchParams({event: id});
 
 async function loadSessions() {
     const {sessions, capturedBytes, storageBytes, pairingReady: keyExists, syncHealth} = await get('sessions');
@@ -313,13 +318,84 @@ async function loadEvents(older = false) {
 
 async function selectView(value) {
     view = value;
+    version++;
+    triageVersion++;
     selectedEvent = undefined;
     selectionVersion++;
     eventDetail.hidden = true;
     el('kind-filter').hidden = view !== 'timeline';
+    const triage = view === 'triage';
+    filters.hidden = triage;
+    el('session-events').hidden = triage;
+    el('triage-panel').hidden = !triage;
     el('report-tools').hidden = view !== 'notes';
     for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
-    await loadEvents();
+    if (triage) await loadTriage();
+    else await loadEvents();
+}
+
+function findingRow(list, group, label) {
+    const details = element(element(list, 'li'), 'details');
+    element(details, 'summary', group.title + ' · ' + count(group.count) + (group.count === 1 ? ' occurrence' : ' occurrences'));
+    element(details, 'small', [label, group.resource, 'Last seen ' + moment(group.latest.time)].filter(Boolean).join(' · '));
+    const entries = element(details, 'ol');
+    const more = element(details, 'button', 'Load more occurrences');
+    more.type = 'button';
+    more.hidden = true;
+    let nextOffset = 0;
+    let started = false;
+    async function load() {
+        more.disabled = true;
+        try {
+            const query = new URLSearchParams({group: group.id, offset: nextOffset, limit: 20});
+            const result = await get(path('/triage?' + query));
+            for (const event of result.matches) {
+                const link = element(element(entries, 'li'), 'a', [moment(event.time), event.title, event.tab].filter(Boolean).join(' · '));
+                link.href = eventLink(sessionId, event.id);
+            }
+            nextOffset = result.next;
+            more.hidden = nextOffset === null;
+            started = true;
+        } catch (error) {
+            more.hidden = false;
+            showError(error);
+        } finally { more.disabled = false; }
+    }
+    details.addEventListener('toggle', () => { if (details.open && !started && !more.disabled) void load(); });
+    more.addEventListener('click', load);
+}
+
+async function loadTriage(append = false) {
+    const request = ++triageVersion;
+    const query = new URLSearchParams({category: el('triage-category').value, q: el('triage-query').value});
+    if (append && triageNext !== null) query.set('offset', triageNext);
+    const result = await get(path('/triage?' + query));
+    if (request !== triageVersion || view !== 'triage') return;
+    const findings = el('triage-findings');
+    if (!append) {
+        findings.replaceChildren();
+        const totals = el('triage-totals');
+        totals.replaceChildren();
+        for (const [category, label] of Object.entries(result.categories)) {
+            const item = element(totals, 'div');
+            element(item, 'dt', label);
+            element(item, 'dd', count(result.totals[category] || 0));
+        }
+        const bugs = el('triage-bugs');
+        bugs.replaceChildren();
+        el('triage-no-bugs').hidden = result.bugs.length > 0;
+        for (const bug of result.bugs) {
+            const row = element(bugs, 'li');
+            const link = element(row, 'a', bug.title);
+            link.href = eventLink(sessionId, bug.id);
+            if (bug.pageUrl) element(row, 'div', bug.pageUrl);
+        }
+    }
+    for (const group of result.groups) findingRow(findings, group, result.categories[group.category]);
+    triageExtended = append;
+    triageNext = result.next;
+    el('triage-more').hidden = triageNext === null;
+    el('triage-empty').hidden = findings.childElementCount > 0;
 }
 
 function evidence(parent, event) {
@@ -456,6 +532,11 @@ el('refresh').addEventListener('click', refresh);
 for (const button of views) button.addEventListener('click', () => selectView(button.dataset.view).catch(showError));
 filters.addEventListener('submit', event => { event.preventDefault(); loadEvents().catch(showError); });
 el('more').addEventListener('click', () => loadEvents(true).catch(showError));
+el('triage-filters').addEventListener('submit', event => {
+    event.preventDefault();
+    loadTriage().catch(showError);
+});
+el('triage-more').addEventListener('click', () => loadTriage(true).catch(showError));
 el('sync-gaps').addEventListener('click', () => {
     filters.reset();
     el('kind').value = 'capture-gap';
@@ -548,7 +629,15 @@ async function refresh() {
     try {
         if (sessionId) {
             await loadSession();
-            if (currentEvents.length <= 50) await loadEvents();
+            if (view === 'triage') {
+                if (!triageExtended && !document.querySelector('#triage-findings details[open]')) await loadTriage();
+            } else if (currentEvents.length <= 50) await loadEvents();
+            if (requestedEvent) {
+                const id = requestedEvent;
+                requestedEvent = undefined;
+                try { await inspect(await get(path('/events/' + encodeURIComponent(id)))); }
+                catch (error) { showError(error); return; }
+            }
         } else if (archivesPage) await loadArchives();
         else await loadSessions();
         showError();

@@ -309,3 +309,62 @@ test('archives a finished session, preserves its complete evidence and removes l
     const copied = await (await request('sessions/' + copy.sessionId, {headers: dashboard})).json();
     assert.equal(copied.name, competing.name);
 });
+
+test('groups repeated findings, lists only open bugs, and links to their stored events', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-triage-test-'));
+    const server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const request = (path, options) => fetch(server.url + '/api/v1/' + path, options);
+    const login = await request('dashboard', {method: 'POST', headers: {Origin: server.url}});
+    const dashboard = {Origin: server.url, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    const pairing = await request('pairing', {method: 'POST', headers: dashboard, body: JSON.stringify({generate: true})});
+    const {key} = await pairing.json();
+    const id = randomUUID();
+    const at = Date.now();
+    const failure = {status: 500, method: 'GET', url: 'https://example.test/cart?user=first'};
+    const rule = {id: 'button-name', help: 'Buttons need accessible names'};
+    const rows = [
+        [id, 'session', {name: 'Checkout', state: 'finished'}],
+        ['http-old', 'request', failure],
+        ['http-new', 'request', {...failure, url: 'https://example.test/cart?user=second'}],
+        ['http-ok', 'request', {...failure, status: 200}],
+        ['console-old', 'console', {level: 'console.error', message: 'Cart failed', location: 'app.js:14:2'}],
+        ['console-new', 'console', {level: 'console.error', message: 'Cart failed', location: 'app.js:22:3'}],
+        ['review-a', 'review', {title: 'accessibility · violations', reviewId: 'a', entry: rule}],
+        ['review-b', 'review', {title: 'accessibility · violations', reviewId: 'b', entry: rule}],
+        ['review-summary', 'review', {title: 'accessibility', violations: 2}],
+        ['responsive', 'review', {title: 'responsive accessibility · viewports', reviewId: 'r',
+            entry: {width: 360, violations: [rule], needsReview: []}}],
+        ['match', 'finding', {source: 'traffic', label: 'Response · GET · issue', resourceUrl: 'https://example.test/cart'}],
+        ['note-open', 'note', {type: 'bug', status: 'open', text: 'Checkout fails'}],
+        ['note-closed', 'note', {type: 'bug', status: 'closed', text: 'Fixed'}]
+    ];
+    const events = rows.map(([idOfEvent, kind, data], index) => ({
+        sessionId: id, id: idOfEvent, kind, data, sequence: index + 1, time: at + index, tab: 'Tab 9'
+    }));
+    assert.equal((await request('events', {method: 'POST', headers: {Authorization: 'Bearer ' + key},
+        body: JSON.stringify({events})})).status, 200);
+    const route = 'sessions/' + id;
+    const read = async path => {
+        const response = await request(route + path, {headers: dashboard});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const triage = await read('/triage');
+    assert.deepEqual(triage.totals, {http: 2, console: 2, review: 3, monitor: 1});
+    assert.deepEqual(triage.bugs.map(bug => bug.id), ['note-open']);
+    const filtered = await read('/triage?category=http&q=cart');
+    assert.equal(filtered.groups.length, 1);
+    const [group] = filtered.groups;
+    assert.deepEqual([group.first.id, group.latest.id], ['http-old', 'http-new']);
+    const matches = await read('/triage?limit=1&group=' + group.id);
+    assert.deepEqual(matches.matches.map(event => event.id), ['http-new']);
+    assert.equal(matches.next, 1);
+    const older = await read('/triage?offset=' + matches.next + '&group=' + group.id);
+    assert.deepEqual(older.matches.map(event => event.id), ['http-old']);
+    assert.equal((await read('/events/http-new')).data.url, 'https://example.test/cart?user=second');
+    assert.equal((await read('/events/note-open')).data.text, 'Checkout fails');
+});

@@ -104,8 +104,30 @@
                 <nav aria-label="Session views">
                     <button type="button" data-view="timeline" aria-pressed="true">Timeline</button>
                     <button type="button" data-view="traffic" aria-pressed="false">Traffic</button>
+                    <button type="button" data-view="triage" aria-pressed="false">Triage</button>
                     <button type="button" data-view="notes" aria-pressed="false">Notes &amp; Report</button>
                 </nav>
+                <section id="triage-panel" aria-label="Session triage" hidden>
+                    <dl id="triage-totals" aria-label="Finding counts"></dl>
+                    <h3 id="triage-bug-title">Open bugs</h3>
+                    <p id="triage-no-bugs" hidden>No open bug notes in this session.</p>
+                    <ul id="triage-bugs" aria-labelledby="triage-bug-title"></ul>
+                    <h3>Grouped findings</h3>
+                    <form id="triage-filters" class="header-actions">
+                        <label>Category <select id="triage-category">
+                            <option value="">All findings</option>
+                            <option value="http">HTTP failures</option>
+                            <option value="console">Console errors and warnings</option>
+                            <option value="review">Review findings</option>
+                            <option value="monitor">Monitor findings</option>
+                        </select></label>
+                        <label>Search findings <input id="triage-query" type="search"></label>
+                        <button type="submit">Apply filters</button>
+                    </form>
+                    <p id="triage-empty" hidden>No findings match these filters.</p>
+                    <ul id="triage-findings"></ul>
+                    <button id="triage-more" type="button" hidden>Load more groups</button>
+                </section>
                 <form id="filters">
                     <label>Search<input id="q" type="search" placeholder="Find in captured data"></label>
                     <label>Page or request URL<input id="url" type="search"></label>
@@ -127,7 +149,7 @@
                     <div><button type="button" data-export="md">Export Markdown ZIP</button>
                     <button type="button" data-export="html">Export HTML ZIP</button></div>
                 </div>
-                <div class="events-layout">
+                <div id="session-events" class="events-layout">
                     <div>
                         <p id="empty" hidden></p>
                         <ul id="events"></ul>
