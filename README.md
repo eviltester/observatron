@@ -155,6 +155,8 @@ In **Options → Local Server** or **Observatron**, use **Pause session syncing*
 
 The server listens only on `127.0.0.1` and keeps sessions in `.observatron-server` in your home directory. Finished sessions remain available until you delete them from the dashboard. To change the location or port, use `npm run server -- --data-dir <folder> --port <port>`.
 
+After a session finishes syncing, open it and select **Archive session**. The server writes and verifies a full ZIP before removing the live timeline and evidence from the database and evidence folder. The ZIP contains session metadata, every synced event, and completed evidence uploads. Open **Archives** to download it. An unfinished evidence upload prevents archiving so it can complete first.
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.

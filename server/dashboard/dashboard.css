@@ -47,6 +47,9 @@ main { max-width: 1680px; margin: auto; padding: 22px clamp(14px, 3vw, 38px); }
 #sessions a:hover, #sessions a:focus-visible { background: var(--selected); }
 #sessions a > span { display: block; }
 #sessions small { display: block; color: var(--muted); }
+#archives { list-style: none; padding: 0; margin: 10px 0 0; }
+#archives li { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; }
+#archives small { display: block; }
 #detail { padding: clamp(13px, 2.5vw, 24px); min-width: 0; }
 .initial { margin-top: 12px; padding: clamp(15px, 3vw, 28px); }
 .initial > p { margin-top: 6px; color: var(--muted); }

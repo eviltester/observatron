@@ -13,6 +13,7 @@
         <nav class="site-nav" aria-label="Dashboard pages">
             <a id="nav-home" href="/">Dashboard</a>
             <a id="nav-sessions" href="/sessions">Sessions</a>
+            <a id="nav-archives" href="/archives">Archives</a>
         </nav>
         <div class="header-actions">
             <button id="refresh" type="button">Refresh</button>
@@ -57,11 +58,19 @@
             </div>
             <ul id="sessions"></ul>
         </section>
+        <section id="archive-list" class="archive" aria-labelledby="archive-title" hidden>
+            <h2 id="archive-title">Archives</h2>
+            <p id="no-archives" hidden>Archive a finished session to keep a downloadable ZIP of its data and evidence.</p>
+            <ul id="archives"></ul>
+        </section>
         <div class="session-page">
             <section id="detail" hidden>
                 <div class="session-header">
                     <div><h2 id="session-title"></h2><p id="session-meta"></p></div>
-                    <button class="danger" id="delete" type="button" hidden>Delete session</button>
+                    <div class="header-actions">
+                        <button id="archive" type="button" hidden>Archive session</button>
+                        <button class="danger" id="delete" type="button" hidden>Delete session</button>
+                    </div>
                 </div>
                 <p id="charter" hidden></p>
                 <p id="session-message" hidden></p>

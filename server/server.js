@@ -9,8 +9,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import archiver from 'archiver';
+import { archiveUuid as uuid, writeSessionArchive } from './session_archive.js';
 
-const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
 const batchSize = 12 * 1024 * 1024;
@@ -186,7 +186,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return pendingPairingKey;
     }
     const files = join(dataDir, 'evidence');
-    await mkdir(files, {recursive: true});
+    const archiveDirectory = join(dataDir, 'archives');
+    await Promise.all([mkdir(files, {recursive: true}), mkdir(archiveDirectory, {recursive: true})]);
     const db = new DatabaseSync(join(dataDir, 'observatron.sqlite'));
     db.exec(`
         PRAGMA journal_mode = WAL;
@@ -207,17 +208,23 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             session_id TEXT NOT NULL, id TEXT NOT NULL, offset INTEGER NOT NULL, hash TEXT NOT NULL,
             PRIMARY KEY(session_id, id, offset)
         );
+        CREATE TABLE IF NOT EXISTS archives (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL, archived_at TEXT NOT NULL, data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_archives ON archives(session_id, archived_at DESC);
     `);
     const getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
     const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
     const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
     const attachmentLocks = new Map();
+    const archiving = new Set();
     await Promise.all(db.prepare('SELECT id FROM sessions WHERE deleted = 1').all().map(({id}) =>
         rm(join(files, id), {recursive: true, force: true}).catch(error => console.warn('Could not remove old evidence:', error.message))));
 
     function ingest(events) {
         if (!Array.isArray(events) || !events.length || events.length > 100) fail(400, 'Expected a batch of 1 to 100 events.');
         events.forEach(validateEvent);
+        if (events.some(event => archiving.has(event.sessionId))) fail(409, 'A session is being archived. Try syncing again shortly.');
         const rejected = new Set();
         db.exec('BEGIN IMMEDIATE');
         try {
@@ -296,6 +303,63 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return op.finally(() => { if (attachmentLocks.get(id) === op) attachmentLocks.delete(id); });
     }
 
+    function removeLiveSession(sessionId) {
+        for (const table of ['events', 'uploads', 'parts']) db.prepare('DELETE FROM ' + table + ' WHERE session_id=?').run(sessionId);
+        db.prepare("UPDATE sessions SET deleted=1, data='{}' WHERE id=?").run(sessionId);
+    }
+
+    async function archiveSession(sessionId) {
+        return withSessionFiles(sessionId, async () => {
+            const row = getSession.get(sessionId);
+            if (row?.deleted) {
+                const archive = db.prepare('SELECT data FROM archives WHERE session_id=? ORDER BY archived_at DESC LIMIT 1').get(sessionId);
+                if (archive) return JSON.parse(archive.data);
+            }
+            const data = readSession(sessionId);
+            if (data.state !== 'finished') fail(409, 'Finish this session and let its uploads complete before archiving it.');
+            const assets = db.prepare("SELECT id, data FROM events WHERE session_id=? AND kind='attachment'").all(sessionId);
+            const evidence = assets.flatMap(asset => {
+                const upload = getUpload.get(sessionId, asset.id);
+                const details = JSON.parse(asset.data);
+                if (!upload?.complete) {
+                    if (details.error) return [];
+                    fail(409, 'Wait for pending evidence uploads to finish before archiving this session.');
+                }
+                return [{id: asset.id, filename: details.filename, bytes: upload.bytes, path: join(files, sessionId, asset.id)}];
+            });
+            archiving.add(sessionId);
+            const id = randomUUID();
+            const filename = join(archiveDirectory, id + '.zip');
+            try {
+                const events = function* () {
+                    const rows = db.prepare('SELECT id, sequence, time, kind, tab, data FROM events WHERE session_id=? ORDER BY rowid')
+                        .iterate(sessionId);
+                    for (const event of rows) yield {...event, sessionId, tab: event.tab ?? undefined, data: JSON.parse(event.data)};
+                };
+                const manifest = await writeSessionArchive(filename, {id, session: {id: sessionId, sequence: row.sequence, data},
+                    events: events(), evidence});
+                const archive = {id, sessionId, name: data.name, startedAt: data.startedAt, archivedAt: manifest.archivedAt,
+                    events: manifest.events.count, evidence: manifest.evidence.length, bytes: (await stat(filename)).size};
+                try {
+                    db.exec('BEGIN IMMEDIATE');
+                    try {
+                        db.prepare('INSERT INTO archives VALUES (?, ?, ?, ?)').run(id, sessionId, archive.archivedAt, JSON.stringify(archive));
+                        removeLiveSession(sessionId);
+                        db.exec('COMMIT');
+                    } catch (error) { db.exec('ROLLBACK'); throw error; }
+                } catch (error) {
+                    await rm(filename, {force: true});
+                    throw error;
+                }
+                await rm(join(files, sessionId), {recursive: true, force: true})
+                    .catch(error => console.warn('Could not remove archived evidence:', error.message));
+                return archive;
+            } finally {
+                archiving.delete(sessionId);
+            }
+        });
+    }
+
     async function upload(request, sessionId, id, part) {
         const data = await readBytes(request, chunkSize);
         return withSessionFiles(sessionId, async () => {
@@ -365,7 +429,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             const pagePath = pathname.replace(/\/$/, '');
             const sessionPage = /^\/session\/([^/]+)$/.exec(pagePath);
             const dashboardFile = dashboardFiles.get(pathname) ??
-                (pagePath === '/sessions' || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
+                (['/sessions', '/archives'].includes(pagePath) || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
             if (method === 'GET' && dashboardFile) {
                 const [file, type] = dashboardFile;
                 const body = await readFile(new URL('./dashboard/' + file, import.meta.url));
@@ -395,6 +459,25 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (!bearer && !dashboard) fail(401, 'Sign in to Observatron Server.');
             if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
             if (method === 'POST' && pathname === '/api/v1/events' && bearer) return json(response, ingest((await readJson(request))?.events));
+            if (method === 'GET' && pathname === '/api/v1/archives' && dashboard) {
+                const archives = db.prepare('SELECT data FROM archives ORDER BY archived_at DESC').all().map(row => JSON.parse(row.data));
+                return json(response, {archives, pairingReady: Boolean(pairingKey)});
+            }
+            const archiveRoute = /^\/api\/v1\/archives\/([^/]+)\/download$/.exec(pathname);
+            if (method === 'GET' && dashboard && uuid.test(archiveRoute?.[1])) {
+                const id = archiveRoute[1];
+                const row = db.prepare('SELECT data FROM archives WHERE id=?').get(id);
+                if (!row) fail(404, 'Archive not found.');
+                const filename = join(archiveDirectory, id + '.zip');
+                const file = await stat(filename).catch(() => undefined);
+                if (!file?.isFile()) fail(404, 'The archive ZIP is missing from the server.');
+                const {name} = JSON.parse(row.data);
+                const label = name.replace(/[^\w.-]/g, '_').slice(0, 100) || 'observatron-session';
+                response.writeHead(200, {'Content-Type': 'application/zip', 'Content-Length': file.size,
+                    'Content-Disposition': 'attachment; filename="' + label + '-' + id.slice(0, 8) + '.zip"'});
+                await pipeline(createReadStream(filename), response);
+                return;
+            }
             if (method === 'GET' && pathname === '/api/v1/sessions') {
                 const sessions = db.prepare(`SELECT id, data,
                     (SELECT coalesce(sum(bytes), 0) FROM uploads WHERE session_id = sessions.id) AS attachmentBytes,
@@ -415,6 +498,9 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             }
             const [api, version, collection, sessionId, resource, id, extra] = pathname.split('/').slice(1);
             if (api !== 'api' || version !== 'v1' || collection !== 'sessions' || !uuid.test(sessionId)) fail(404, 'Route not found.');
+            if (resource === 'archive' && !id && method === 'POST' && dashboard && localDashboard) {
+                return json(response, await archiveSession(sessionId));
+            }
             const session = readSession(sessionId);
             if (resource === 'attachments' && uuid.test(id)) {
                 if (method === 'PUT' && bearer && /^\d+$/.test(extra || '')) return json(response, await upload(request, sessionId, id, Number(extra)));
@@ -450,8 +536,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                     if (readSession(sessionId).state !== 'finished') fail(409, 'Finish this session before deleting it.');
                     db.exec('BEGIN IMMEDIATE');
                     try {
-                        for (const table of ['events', 'uploads', 'parts']) db.prepare('DELETE FROM ' + table + ' WHERE session_id=?').run(sessionId);
-                        db.prepare("UPDATE sessions SET deleted=1, data='{}' WHERE id=?").run(sessionId);
+                        removeLiveSession(sessionId);
                         db.exec('COMMIT');
                     } catch (error) { db.exec('ROLLBACK'); throw error; }
                     await rm(join(files, sessionId), {recursive: true, force: true});

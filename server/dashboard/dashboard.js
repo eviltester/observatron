@@ -14,12 +14,17 @@ const labels = {action: 'User action', page: 'Page', request: 'HTTP request', co
 const route = location.pathname.replace(/\/$/, '');
 const sessionId = /^\/session\/([^/]+)$/.exec(route)?.[1];
 const archivePage = route === '/sessions';
+const archivesPage = route === '/archives';
 if (!route) el('nav-home').setAttribute('aria-current', 'page');
 if (archivePage) {
     el('nav-sessions').setAttribute('aria-current', 'page');
     el('session-list-title').textContent = 'Sessions';
     el('all-sessions').hidden = true;
     document.title = 'Sessions | Observatron Server';
+}
+if (archivesPage) {
+    el('nav-archives').setAttribute('aria-current', 'page');
+    document.title = 'Archives | Observatron Server';
 }
 let view = 'timeline';
 let selectedEvent;
@@ -134,6 +139,7 @@ async function loadSession() {
         ? 'Waiting for captures. Browse an observed domain or save a note in this session.'
         : 'This session has no captured entries yet.';
     el('delete').hidden = session.state !== 'finished';
+    el('archive').hidden = session.state !== 'finished';
     const totals = el('session-totals');
     totals.replaceChildren();
     for (const [kind, label] of [['action', 'Actions'], ['request', 'Requests'], ['console', 'Console'],
@@ -146,6 +152,30 @@ async function loadSession() {
     const selected = tab.value;
     tab.replaceChildren(new Option('All tabs', ''), ...session.tabs.map(label => new Option(label, label)));
     if (session.tabs.includes(selected)) tab.value = selected;
+}
+
+async function loadArchives() {
+    const {archives, pairingReady: ready} = await get('archives');
+    pairingReady = ready;
+    el('pairing').disabled = false;
+    el('archive-list').hidden = false;
+    el('no-archives').hidden = archives.length > 0;
+    const listVersion = JSON.stringify(archives);
+    if (sessionListVersion === listVersion) return;
+    sessionListVersion = listVersion;
+    const list = el('archives');
+    list.replaceChildren();
+    for (const archive of archives) {
+        const row = element(list, 'li');
+        const title = element(row, 'div');
+        element(title, 'strong', archive.name);
+        element(title, 'small', 'Archived ' + moment(archive.archivedAt));
+        element(title, 'small', [count(archive.events) + ' entries', count(archive.evidence) + ' files',
+            storageSize(archive.bytes)].join(' · '));
+        const download = element(row, 'a', 'Download ZIP');
+        download.href = '/api/v1/archives/' + encodeURIComponent(archive.id) + '/download';
+        download.setAttribute('aria-label', 'Download ZIP for ' + archive.name);
+    }
 }
 
 function setSelection() {
@@ -369,6 +399,16 @@ el('delete').addEventListener('click', async () => {
         location.assign('/sessions');
     } catch (error) { showError(error); }
 });
+el('archive').addEventListener('click', async event => {
+    if (!confirm('Save a full session ZIP and move this session out of the live archive?')) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await api(path('/archive'), {method: 'POST'});
+        location.assign('/archives');
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
+});
 for (const button of document.querySelectorAll('[data-export]')) button.addEventListener('click', async () => {
     button.disabled = true;
     try {
@@ -390,7 +430,8 @@ async function refresh() {
         if (sessionId) {
             await loadSession();
             if (currentEvents.length <= 50) await loadEvents();
-        } else await loadSessions();
+        } else if (archivesPage) await loadArchives();
+        else await loadSessions();
         showError();
     } catch (error) {
         if ([404, 410].includes(error.status)) detail.hidden = true;

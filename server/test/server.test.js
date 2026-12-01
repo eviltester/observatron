@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inflateRawSync } from 'node:zlib';
 import { startObservatronServer } from '../server.js';
+import { verifySessionArchive } from '../session_archive.js';
 
 function archiveText(zip, filename) {
     const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
@@ -184,4 +186,69 @@ test('opens an existing keyless pairing file and keeps its server identity', asy
     const {key} = await pairing.json();
     const status = await fetch(server.url + '/api/v1/status', {headers: {Authorization: 'Bearer ' + key}});
     assert.equal((await status.json()).serverId, id);
+});
+
+test('archives a finished session, preserves its complete evidence and removes live data', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-archive-test-'));
+    const server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const request = (path, options) => fetch(server.url + '/api/v1/' + path, options);
+    const login = await request('dashboard', {method: 'POST', headers: {Origin: server.url}});
+    const dashboard = {Origin: server.url, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    const pairing = await request('pairing', {method: 'POST', headers: dashboard, body: JSON.stringify({generate: true})});
+    const {key} = await pairing.json();
+    const extension = {Authorization: 'Bearer ' + key};
+    const id = randomUUID();
+    const attachment = randomUUID();
+    const media = Buffer.from('Archived evidence bytes');
+    const at = Date.now();
+    const session = {name: 'Archive Checkout', startedAt: new Date(at).toISOString(), state: 'recording', charter: 'Keep the full timeline'};
+    const event = (sequence, idOfEvent, kind, data) => ({sessionId: id, id: idOfEvent, sequence, kind, time: at, data});
+    const send = async events => {
+        const response = await request('events', {method: 'POST', headers: extension, body: JSON.stringify({events})});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const pending = [
+        event(1, id, 'session', session),
+        {...event(2, 'traffic', 'request', {url: 'https://fixture.example/snapshot', responseBody: {text: 'retained test body'}}), tab: 'Tab 1'},
+        event(3, attachment, 'attachment', {filename: 'saved.mhtml', bytes: media.length})
+    ];
+    await send(pending);
+    const archiveSession = () => request('sessions/' + id + '/archive', {method: 'POST', headers: dashboard});
+    assert.equal((await archiveSession()).status, 409);
+    await send([event(4, id, 'session', {...session, state: 'finished'})]);
+    assert.equal((await archiveSession()).status, 409);
+    assert.equal((await request('sessions/' + id, {headers: dashboard})).status, 200);
+    assert.equal((await request('sessions/' + id + '/attachments/' + attachment + '/0', {
+        method: 'PUT', headers: extension, body: media
+    })).status, 200);
+    const response = await archiveSession();
+    assert.equal(response.status, 200, await response.clone().text());
+    const saved = await response.json();
+    assert.equal(saved.sessionId, id);
+    assert.equal(saved.events, 3);
+    assert.deepEqual(await (await archiveSession()).json(), saved);
+    const manifest = await verifySessionArchive(join(directory, 'archives', saved.id + '.zip'));
+    assert.deepEqual(manifest.session.data, {...session, state: 'finished'});
+    assert.equal(manifest.evidence[0].bytes, media.length);
+    const download = await request('archives/' + saved.id + '/download', {headers: dashboard});
+    assert.equal(download.status, 200);
+    const zip = Buffer.from(await download.arrayBuffer());
+    assert.equal(archiveText(zip, 'evidence/' + attachment), media.toString());
+    const timeline = archiveText(zip, 'events.ndjson').trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(timeline[1].data.responseBody.text, 'retained test body');
+    assert.equal(timeline[1].tab, 'Tab 1');
+    const archiveList = await (await request('archives', {headers: dashboard})).json();
+    assert.deepEqual(archiveList.archives, [saved]);
+    assert.equal((await fetch(server.url + '/archives')).status, 200);
+    assert.equal((await request('sessions/' + id, {headers: dashboard})).status, 410);
+    assert.deepEqual((await send(pending)).deletedSessions, [id]);
+    await assert.rejects(access(join(directory, 'evidence', id, attachment)), {code: 'ENOENT'});
+    const db = new DatabaseSync(join(directory, 'observatron.sqlite'), {readOnly: true});
+    try { assert.equal(db.prepare('SELECT count(*) AS total FROM events WHERE session_id=?').get(id).total, 0); }
+    finally { db.close(); }
 });
