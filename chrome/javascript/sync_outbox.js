@@ -30,6 +30,30 @@ function syncDbRequest(request) {
     });
 }
 
+function updateSyncSessionUsage(usage, item, direction) {
+    const id = item.sessionId ?? item.event.sessionId;
+    const pending = usage.sessions[id] ??= {entries: 0, files: 0, bytes: 0};
+    if (item.blob) pending.files += direction;
+    else pending.entries += direction;
+    pending.bytes += direction * item.size;
+    if (!pending.entries && !pending.files) delete usage.sessions[id];
+}
+
+async function migrateSyncSessionUsage(queue, usage) {
+    if (usage.sessions) return;
+    usage.sessions = {};
+    const request = queue.openCursor();
+    await new Promise((resolve, reject) => {
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) { resolve(); return; }
+            updateSyncSessionUsage(usage, cursor.value, 1);
+            cursor.continue();
+        };
+    });
+}
+
 async function editSyncOutbox(edit) {
     const db = await openSyncOutbox();
     const tx = db.transaction(['queue', 'usage'], 'readwrite', {durability: 'strict'});
@@ -43,6 +67,7 @@ async function editSyncOutbox(edit) {
     const meta = tx.objectStore('usage');
     try {
         const usage = await syncDbRequest(meta.get('queue')) || {bytes: 0, count: 0};
+        await migrateSyncSessionUsage(queue, usage);
         await edit(queue, usage);
         meta.put(usage, 'queue');
         await committed;
@@ -66,7 +91,10 @@ async function appendSyncItems(items) {
             (item.event?.kind === 'attachment' && item.event.data.error));
         const limit = control ? syncOutboxLimit : syncOutboxLimit - syncControlReserve;
         if (usage.bytes + size > limit) throw new Error('The offline queue reached 512 MiB.');
-        for (const item of items) queue.add(item);
+        for (const item of items) {
+            queue.add(item);
+            updateSyncSessionUsage(usage, item, 1);
+        }
         usage.bytes += size;
         usage.count += items.length;
     });
@@ -81,6 +109,7 @@ async function acknowledgeSyncItems(items) {
     return editSyncOutbox((queue, usage) => {
         for (const item of items) {
             queue.delete(item.sequence);
+            updateSyncSessionUsage(usage, item, -1);
             usage.bytes -= item.size;
             usage.count--;
         }
@@ -89,5 +118,6 @@ async function acknowledgeSyncItems(items) {
 
 async function readSyncUsage() {
     const db = await openSyncOutbox();
-    return await syncDbRequest(db.transaction('usage').objectStore('usage').get('queue')) || {count: 0, bytes: 0};
+    const usage = await syncDbRequest(db.transaction('usage').objectStore('usage').get('queue'));
+    return usage?.sessions ? usage : editSyncOutbox(() => {});
 }

@@ -9,11 +9,14 @@ const sensitiveSyncField = /^(?:authorization|proxy-authorization|cookie|set-coo
 let syncPairing;
 let syncRecording;
 let syncRunId;
+let syncClientId;
 let syncUsage = {count: 0, bytes: 0};
 let syncConnection = 'offline';
 let syncFailure = '';
 let syncLastSaved;
 let syncStatusTimer;
+let syncHealthTimer;
+let syncHealthSentAt = 0;
 let syncFlushTimer;
 let syncFlush;
 let syncRetryDelay = 0;
@@ -92,11 +95,26 @@ function syncStatus() {
 }
 
 function publishSyncStatus() {
+    scheduleSyncHealth();
     if (syncStatusTimer !== undefined) return;
     syncStatusTimer = setTimeout(() => {
         syncStatusTimer = undefined;
         void chrome.storage.local.set({[syncStatusKey]: syncStatus()}).catch(() => {});
     }, 150);
+}
+
+function scheduleSyncHealth() {
+    if (!syncClientId || !syncPairing || syncHealthTimer !== undefined) return;
+    syncHealthTimer = setTimeout(() => {
+        syncHealthTimer = undefined;
+        syncHealthSentAt = Date.now();
+        const {sessionId} = syncRecording || {};
+        const tabs = [...captureSessions.values()].filter(session => session.syncCapture?.target.sessionId === sessionId &&
+            session.syncCapture).length;
+        const pending = Object.entries(syncUsage.sessions ?? {}).map(([id, totals]) => ({id, ...totals}));
+        void syncRequest(syncPairing, 'sync-health', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({clientId: syncClientId, sessionId, tabs, pending})}).catch(() => {});
+    }, Math.max(300, 4000 - (Date.now() - syncHealthSentAt)));
 }
 
 function scheduleSyncFlush(delay = 250) {
@@ -351,10 +369,15 @@ async function syncNotes(before, after) {
 function restoreSessionSync() {
     if (!syncReady) {
         syncReady = (async () => {
-            const stored = await chrome.storage.local.get([syncPairKey, syncStateKey]);
+            const stored = await chrome.storage.local.get([syncPairKey, syncStateKey, 'observatronSyncClientId']);
             syncPairing = stored[syncPairKey];
             syncRecording = stored[syncStateKey];
+            syncClientId = stored.observatronSyncClientId;
             if (!syncPairing) { publishSyncStatus(); return; }
+            if (!syncClientId) {
+                syncClientId = crypto.randomUUID();
+                await chrome.storage.local.set({observatronSyncClientId: syncClientId});
+            }
             const {observatronSyncRun} = await chrome.storage.session.get('observatronSyncRun');
             syncRunId = observatronSyncRun || crypto.randomUUID();
             if (!observatronSyncRun) await chrome.storage.session.set({observatronSyncRun: syncRunId});
@@ -402,7 +425,8 @@ async function pairSyncServer(address, key) {
     const {observatronSyncRun} = await chrome.storage.session.get('observatronSyncRun');
     syncRunId = observatronSyncRun || crypto.randomUUID();
     await chrome.storage.session.set({observatronSyncRun: syncRunId});
-    await chrome.storage.local.set({[syncPairKey]: syncPairing});
+    syncClientId ??= crypto.randomUUID();
+    await chrome.storage.local.set({[syncPairKey]: syncPairing, observatronSyncClientId: syncClientId});
     await chrome.alarms.create(syncAlarm, {periodInMinutes: 0.5});
     markSyncOnline();
     scheduleSyncFlush();

@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import archiver from 'archiver';
 import { archiveUuid as uuid, writeSessionArchive } from './session_archive.js';
 import { prepareSessionImport } from './session_import.js';
+import { createSyncHealth } from './sync_health.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
@@ -225,6 +226,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         CREATE INDEX IF NOT EXISTS restored_hash ON restored_sessions(hash);
     `);
     const getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
+    const syncHealth = createSyncHealth(db);
     const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
     const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
     const getRestored = db.prepare('SELECT 1 FROM restored_sessions WHERE session_id = ?');
@@ -239,11 +241,13 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         events.forEach(validateEvent);
         if (events.some(event => archiving.has(event.sessionId))) fail(409, 'A session is being archived or imported. Try syncing again shortly.');
         const rejected = new Set();
+        const received = new Set();
         db.exec('BEGIN IMMEDIATE');
         try {
             for (const {sessionId, id, sequence, time, kind, tab, data: payload} of events) {
                 const existing = getSession.get(sessionId);
                 if (existing?.deleted || getRestored.get(sessionId)) { rejected.add(sessionId); continue; }
+                received.add(sessionId);
                 const data = existing && kind === 'session' ? {...JSON.parse(existing.data), ...payload} : payload;
                 if (kind === 'session') {
                     db.prepare(`INSERT INTO sessions (id, sequence, data) VALUES (?, ?, ?)
@@ -259,6 +263,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                     WHERE excluded.sequence > events.sequence AND excluded.kind = events.kind`)
                     .run(sessionId, id, sequence, time, kind, tab ?? null, typeof url === 'string' ? url : null, search, search);
             }
+            const receivedAt = Date.now();
+            for (const id of received) syncHealth.receive(id, receivedAt);
             db.exec('COMMIT');
             return {accepted: events.length, deletedSessions: [...rejected]};
         } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -319,6 +325,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     function removeLiveSession(sessionId) {
         for (const table of ['events', 'uploads', 'parts']) db.prepare('DELETE FROM ' + table + ' WHERE session_id=?').run(sessionId);
         db.prepare("UPDATE sessions SET deleted=1, data='{}' WHERE id=?").run(sessionId);
+        syncHealth.remove(sessionId);
     }
 
     function existingImport(hash) {
@@ -429,6 +436,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             }
             const data = readSession(sessionId);
             if (data.state !== 'finished') fail(409, 'Finish this session and let its uploads complete before archiving it.');
+            const pending = syncHealth.summary(sessionId).pending;
+            if (pending?.entries || pending?.files) fail(409, 'Wait for the extension to send the pending uploads for this session.');
             const assets = db.prepare("SELECT id, data FROM events WHERE session_id=? AND kind='attachment'").all(sessionId);
             const evidence = assets.flatMap(asset => {
                 const upload = getUpload.get(sessionId, asset.id);
@@ -487,7 +496,10 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             const stored = db.prepare('SELECT hash FROM parts WHERE session_id = ? AND id = ? AND offset = ?').get(sessionId, id, offset);
             if (stored && stored.hash !== hash) fail(409, 'An attachment chunk already contains different data.');
             const uploadState = getUpload.get(sessionId, id);
-            if (uploadState?.complete) return {complete: true, bytes: uploadState.bytes};
+            if (uploadState?.complete) {
+                syncHealth.receive(sessionId);
+                return {complete: true, bytes: uploadState.bytes};
+            }
             const directory = join(files, sessionId);
             const partial = join(directory, id + '.partial');
             const final = join(directory, id);
@@ -515,6 +527,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 if (!(await stat(final).catch(() => null))) await rename(partial, final);
                 db.prepare('UPDATE uploads SET complete=1 WHERE session_id=? AND id=?').run(sessionId, id);
             }
+            syncHealth.receive(sessionId);
             return {complete: bytes === total, bytes};
         });
     }
@@ -572,6 +585,9 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (!bearer && !dashboard) fail(401, 'Sign in to Observatron Server.');
             if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
             if (method === 'POST' && pathname === '/api/v1/events' && bearer) return json(response, ingest((await readJson(request))?.events));
+            if (method === 'POST' && pathname === '/api/v1/sync-health' && bearer) {
+                return json(response, syncHealth.heartbeat(await readJson(request, 128 * 1024)));
+            }
             if (method === 'GET' && pathname === '/api/v1/archives' && dashboard) {
                 const archives = db.prepare('SELECT data FROM archives ORDER BY archived_at DESC').all().map(row => JSON.parse(row.data));
                 return json(response, {archives, pairingReady: Boolean(pairingKey)});
@@ -626,7 +642,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                         observations: row.observations, notes: row.notes, evidence: row.evidence, lastActivity: row.lastActivity}));
                 const stats = await Promise.all(['observatron.sqlite', 'observatron.sqlite-wal', 'observatron.sqlite-shm']
                     .map(name => stat(join(dataDir, name)).catch(() => null)));
-                return json(response, {sessions, pairingReady: Boolean(pairingKey),
+                return json(response, {sessions, pairingReady: Boolean(pairingKey), syncHealth: syncHealth.overview(),
                     capturedBytes: sessions.reduce((sum, session) => sum + session.bytes, 0),
                     storageBytes: stats.reduce((sum, item) => sum + (item?.size ?? 0), 0) +
                         db.prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM uploads').get().bytes});
@@ -663,7 +679,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (!resource && method === 'GET') {
                 const tabs = db.prepare('SELECT DISTINCT tab FROM events WHERE session_id=? AND tab IS NOT NULL ORDER BY tab').all(sessionId);
                 const totals = db.prepare('SELECT kind, count(*) AS total FROM events WHERE session_id=? GROUP BY kind').all(sessionId);
-                return json(response, {...session, imported: Boolean(getRestored.get(sessionId)),
+                return json(response, {...session, imported: Boolean(getRestored.get(sessionId)), syncHealth: syncHealth.summary(sessionId),
                     pairingReady: Boolean(pairingKey), tabs: tabs.map(row => row.tab),
                     totals: Object.fromEntries(totals.map(({kind, total}) => [kind, total]))});
             }

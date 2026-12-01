@@ -108,7 +108,7 @@ const storageSize = bytes => {
 const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
 
 async function loadSessions() {
-    const {sessions, capturedBytes, storageBytes, pairingReady: keyExists} = await get('sessions');
+    const {sessions, capturedBytes, storageBytes, pairingReady: keyExists, syncHealth} = await get('sessions');
     pairingReady = Boolean(keyExists);
     el('pairing').disabled = false;
     if (!archivePage) {
@@ -119,6 +119,10 @@ async function loadSessions() {
             el('total-' + field).textContent = count(sessions.reduce((total, session) => total + session[field], 0));
         }
         overview.hidden = false;
+        el('sync-summary').hidden = !pairingReady;
+        el('sync-summary').textContent = !syncHealth.clients ? 'Waiting for the extension to check in.'
+            : syncHealth.online === 0 ? 'Extension offline · last seen ' + moment(syncHealth.lastSeen)
+            : count(syncHealth.online) + (syncHealth.online === 1 ? ' extension connected' : ' extensions connected');
     }
     el('initial').hidden = sessions.length > 0;
     el('session-list').hidden = false;
@@ -166,6 +170,7 @@ async function loadSession() {
         : 'This session has no captured entries yet.';
     el('delete').hidden = session.state !== 'finished';
     el('archive').hidden = session.state !== 'finished';
+    renderSyncHealth(session);
     const totals = el('session-totals');
     totals.replaceChildren();
     for (const [kind, label] of [['action', 'Actions'], ['request', 'Requests'], ['console', 'Console'],
@@ -178,6 +183,33 @@ async function loadSession() {
     const selected = tab.value;
     tab.replaceChildren(new Option('All tabs', ''), ...session.tabs.map(label => new Option(label, label)));
     if (session.tabs.includes(selected)) tab.value = selected;
+}
+
+function renderSyncHealth(session) {
+    const {pending, lastUpload, lastSeen, online, tabs, pendingEvidence, gaps, captures} = session.syncHealth;
+    const pendingDescription = pending ? count(pending.entries) + ' entries · ' + count(pending.files) + ' files' : 'Unavailable';
+    const caption = session.imported ? 'Imported snapshot'
+        : session.state === 'finished' ? 'Session finished'
+        : session.state === 'paused' ? 'Session syncing paused'
+        : online === false ? 'Extension offline. Waiting for it to reconnect.'
+        : online === null ? 'Waiting for an extension check-in for this session.'
+        : !captures ? 'Connected. Waiting for the first capture.' : 'Extension connected and session syncing.';
+    el('sync-health-message').textContent = caption;
+    el('sync-gaps').hidden = !gaps;
+    el('sync-gaps').textContent = 'Show capture gaps (' + count(gaps) + ')';
+    const details = el('session-health');
+    details.replaceChildren();
+    for (const [label, value] of [['Last upload', lastUpload ? moment(lastUpload) : 'Unavailable'],
+        ['Extension last seen', lastSeen ? moment(lastSeen) : 'Unavailable'], ['Pending in extension', pendingDescription],
+        ['Pending evidence on server', count(pendingEvidence)], ['Tabs capturing traffic and console', online ? count(tabs) : 'Unavailable']]) {
+        const item = element(details, 'div');
+        element(item, 'dt', label);
+        element(item, 'dd', value);
+    }
+    const waitingForUploads = Boolean(pendingEvidence || pending?.entries || pending?.files);
+    const archive = el('archive');
+    if (!archive.hasAttribute('data-busy')) archive.disabled = waitingForUploads;
+    archive.title = waitingForUploads ? 'Wait for this session’s uploads to finish before archiving.' : '';
 }
 
 async function loadArchives() {
@@ -424,6 +456,11 @@ el('refresh').addEventListener('click', refresh);
 for (const button of views) button.addEventListener('click', () => selectView(button.dataset.view).catch(showError));
 filters.addEventListener('submit', event => { event.preventDefault(); loadEvents().catch(showError); });
 el('more').addEventListener('click', () => loadEvents(true).catch(showError));
+el('sync-gaps').addEventListener('click', () => {
+    filters.reset();
+    el('kind').value = 'capture-gap';
+    selectView('timeline').catch(showError);
+});
 el('select-notes').addEventListener('change', () => {
     selectedNotes.clear();
     excludedNotes.clear();
@@ -441,11 +478,15 @@ el('archive').addEventListener('click', async event => {
     if (!confirm('Save a full session ZIP and move this session out of the live archive?')) return;
     const button = event.currentTarget;
     button.disabled = true;
+    button.setAttribute('data-busy', '');
     try {
         await api(path('/archive'), {method: 'POST'});
         location.assign('/archives');
     } catch (error) { showError(error); }
-    finally { button.disabled = false; }
+    finally {
+        button.removeAttribute('data-busy');
+        button.disabled = Boolean(button.title);
+    }
 });
 el('import-session').addEventListener('submit', async event => {
     event.preventDefault();

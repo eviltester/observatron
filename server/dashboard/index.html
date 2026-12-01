@@ -50,6 +50,7 @@
                 <div><dt>Notes</dt><dd id="total-notes">0</dd></div>
                 <div><dt>Evidence files</dt><dd id="total-evidence">0</dd></div>
             </dl>
+            <p id="sync-summary" hidden></p>
         </section>
         <section id="session-list" class="archive" aria-labelledby="session-list-title" hidden>
             <div class="overview-heading">
@@ -92,6 +93,14 @@
                 <p id="charter" hidden></p>
                 <p id="session-message" hidden></p>
                 <dl id="session-totals" aria-label="Session totals"></dl>
+                <section class="sync-health" aria-labelledby="sync-health-title">
+                    <div class="overview-heading">
+                        <h3 id="sync-health-title">Sync health</h3>
+                        <button id="sync-gaps" type="button" hidden>Show capture gaps</button>
+                    </div>
+                    <p id="sync-health-message"></p>
+                    <dl id="session-health"></dl>
+                </section>
                 <nav aria-label="Session views">
                     <button type="button" data-view="timeline" aria-pressed="true">Timeline</button>
                     <button type="button" data-view="traffic" aria-pressed="false">Traffic</button>

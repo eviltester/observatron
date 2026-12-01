@@ -159,6 +159,8 @@ After a session finishes syncing, open it and select **Archive session**. The se
 
 From **Archives**, select **Restore session** for a stored archive, or choose a downloaded ZIP and select **Preview import**. Check the session name, dates, and counts before confirming. A restored session opens as a finished snapshot with its evidence. Importing the same snapshot again opens the existing session. Choose **Import a separate copy** if the archive conflicts with an existing session ID.
 
+Each session page shows **Sync health** with the last successful upload, the extension's last check-in, pending events and files, and the number of tabs capturing traffic and console messages. Select **Show capture gaps** to review why capture paused or ended. The dashboard distinguishes an offline extension from a connected session waiting for its first capture. A finished session stays live while the extension reports pending uploads.
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.

@@ -63,6 +63,12 @@ main { max-width: 1680px; margin: auto; padding: 22px clamp(14px, 3vw, 38px); }
 #session-totals { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 13px 0 0; }
 #session-totals dt { font-size: .82rem; color: var(--muted); }
 #session-totals dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+#sync-summary { margin-top: 8px; color: var(--muted); }
+.sync-health { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+#sync-health-message { margin-top: 3px; color: var(--muted); }
+#session-health { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 8px 0 0; }
+#session-health dt { color: var(--muted); font-size: .82rem; }
+#session-health dd { margin: 0; }
 #detail nav { display: flex; gap: 7px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 14px 0; }
 #detail nav button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
 #filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; padding: 14px 0; }

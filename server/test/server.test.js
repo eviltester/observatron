@@ -202,6 +202,7 @@ test('archives a finished session, preserves its complete evidence and removes l
     const {key} = await pairing.json();
     const extension = {Authorization: 'Bearer ' + key};
     const id = randomUUID();
+    const client = randomUUID();
     const attachment = randomUUID();
     const media = Buffer.from('Archived evidence bytes');
     const at = Date.now();
@@ -218,6 +219,22 @@ test('archives a finished session, preserves its complete evidence and removes l
         event(3, attachment, 'attachment', {filename: 'saved.mhtml', bytes: media.length})
     ];
     await send(pending);
+    const heartbeat = (entries, files) => request('sync-health', {method: 'POST', headers: extension,
+        body: JSON.stringify({clientId: client, sessionId: id, tabs: 1, pending: [{id, entries, files, bytes: files ? media.length : 0}]})});
+    const health = async () => (await (await request('sessions/' + id, {headers: dashboard})).json()).syncHealth;
+    assert.equal((await heartbeat(2, 1)).status, 200);
+    const live = await health();
+    assert.equal(live.online, true);
+    assert.equal(live.tabs, 1);
+    assert.equal(live.pending.entries, 2);
+    assert.equal(live.pending.files, 1);
+    assert.equal(live.pendingEvidence, 1);
+    assert.ok(live.lastUpload > 0);
+    assert.equal((await (await request('sessions', {headers: dashboard})).json()).syncHealth.online, 1);
+    const clock = new DatabaseSync(join(directory, 'observatron.sqlite'));
+    try { clock.prepare('UPDATE sync_clients SET seen_at=? WHERE id=?').run(Date.now() - 76000, client); }
+    finally { clock.close(); }
+    assert.equal((await health()).online, false);
     const archiveSession = () => request('sessions/' + id + '/archive', {method: 'POST', headers: dashboard});
     assert.equal((await archiveSession()).status, 409);
     await send([event(4, id, 'session', {...session, state: 'finished'})]);
@@ -226,6 +243,9 @@ test('archives a finished session, preserves its complete evidence and removes l
     assert.equal((await request('sessions/' + id + '/attachments/' + attachment + '/0', {
         method: 'PUT', headers: extension, body: media
     })).status, 200);
+    assert.equal((await health()).pendingEvidence, 0);
+    assert.equal((await archiveSession()).status, 409);
+    await heartbeat(0, 0);
     const response = await archiveSession();
     assert.equal(response.status, 200, await response.clone().text());
     const saved = await response.json();
