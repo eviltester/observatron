@@ -679,6 +679,7 @@ const includeNoteLocatorScreenshots = document.getElementById('withLocatorScreen
 const saveNoteButton = document.getElementById('saveNote');
 const noteRegionList = document.getElementById('note-region-attachments');
 const noteRecordingList = document.getElementById('note-recording-attachments');
+const includeNoteSavedPage = document.getElementById('note-capture-page');
 const monitorNoteFeedback = warningForAction(document.getElementById('monitor-notes-heading'));
 let monitorDraft;
 let noteContext = {pageUrl: null};
@@ -707,7 +708,7 @@ newNoteButton.addEventListener('click', () => openNewNote({pageUrl: shownPanelTa
 function setNoteContext(context = {}, tabId) {
     const {pageUrl, resourceUrl, measurement} = context;
     const metadata = noteMetadata(context);
-    noteContext = {pageUrl: noteUrl(pageUrl), resourceUrl: noteUrl(resourceUrl), ...metadata, measurement};
+    noteContext = {pageUrl: noteUrl(pageUrl), resourceUrl: noteUrl(resourceUrl), ...metadata, measurement, tabId: tabId ?? context.tabId};
     if (!measurement && tabId !== undefined && (!metadata.viewport || !metadata.zoom)) {
         noteContext.measurement = readNoteViewport(tabId, noteContext.pageUrl);
     }
@@ -828,7 +829,8 @@ function appendToMonitorNoteDraft(text, {locatorFindings, ...context} = {}) {
     monitorDraft = {placeholder, tab: shownPanelTab, editorOpen: !noteEditor.hidden,
         text: noteDraft.value, context: noteContext, pageScreenshot: includeNoteScreenshot.checked,
         elementScreenshot: includeNoteElementScreenshot.checked, source: noteScreenshotSource.value, regions: noteRegions,
-        locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings, activity: noteActivity.readSettings()};
+        locatorScreenshots: includeNoteLocatorScreenshots.checked, locatorFindings, activity: noteActivity.readSettings(),
+        savedPage: includeNoteSavedPage.checked};
     monitorNoteFeedback.clearWarning();
     warningForAction(saveNoteButton).clearWarning();
     noteDraft.value = '';
@@ -838,6 +840,7 @@ function appendToMonitorNoteDraft(text, {locatorFindings, ...context} = {}) {
     includeNoteElementScreenshot.checked = false;
     noteScreenshotSourceSetting.hidden = true;
     noteActivity.restore();
+    includeNoteSavedPage.checked = false;
     noteRegions = [];
     renderNoteRegions();
     renderNoteRecordings();
@@ -867,6 +870,7 @@ monitorNoteDialog.addEventListener('close', () => {
     noteScreenshotSource.value = saved.source;
     noteScreenshotSourceSetting.hidden = !saved.elementScreenshot;
     noteActivity.restore(saved.activity);
+    includeNoteSavedPage.checked = saved.savedPage;
     warningForAction(saveNoteButton).clearWarning();
     saved.placeholder.replaceWith(noteEditor);
     setNoteEditorOpen(saved.editorOpen || Boolean(saved.text));
@@ -893,14 +897,15 @@ registerPanelAction('saveNote', async () => {
     const withScreenshot = includeNoteScreenshot.checked;
     const withElementScreenshot = includeNoteElementScreenshot.checked;
     const withLocatorScreenshots = includeNoteLocatorScreenshots.checked && readNoteLocators(noteText).length > 0;
+    const withSavedPage = includeNoteSavedPage.checked;
     const warnings = [];
     let tab;
     let element;
-    if (withScreenshot || withElementScreenshot || withLocatorScreenshots) {
+    if (withScreenshot || withElementScreenshot || withLocatorScreenshots || withSavedPage) {
         try {
             tab = monitorDraft?.tab ?? await requireObservedPanelTarget();
         } catch (error) {
-            warnings.push(`Could not attach the requested screenshot. ${error.message}`);
+            warnings.push(`Could not attach the requested page evidence. ${error.message}`);
         }
     }
     if (tab && withElementScreenshot) {
@@ -915,7 +920,8 @@ registerPanelAction('saveNote', async () => {
     const captureLocatorScreenshots = Boolean(tab && withLocatorScreenshots);
     const {attachmentErrors} = await sendPanelAction('saveNote', tab, {
         noteText, capturePageScreenshot, element, source: monitorDraft ? 'monitor' : undefined,
-        notePageUrl: context.pageUrl, noteResourceUrl: context.resourceUrl,
+        notePageUrl: context.pageUrl, noteResourceUrl: context.resourceUrl, noteTabId: context.tabId ?? tab?.id,
+        captureSavedPage: Boolean(tab && withSavedPage),
         metadata: noteMetadata({...await context.measurement, ...context}),
         captureLocatorScreenshots, locatorFindings: monitorDraft?.locatorFindings,
         regionAttachments: regions.map(region => region.url), recordings, recentActivity
@@ -924,6 +930,7 @@ registerPanelAction('saveNote', async () => {
         noteDraft.value = '';
         setNoteContext();
         noteActivity.restore();
+        includeNoteSavedPage.checked = false;
     }
     updateNoteLocatorScreenshots();
     removeNoteRegions(regions);
@@ -951,6 +958,7 @@ document.getElementById('cancelNote').addEventListener('click', () => {
         noteDraft.value = '';
         setNoteContext();
         noteActivity.restore();
+        includeNoteSavedPage.checked = false;
         updateNoteLocatorScreenshots();
         removeNoteRegions(noteRegions);
         noteRecordings = [];
@@ -1038,6 +1046,10 @@ const sessionAppEnvironment = document.getElementById('sessionAppEnvironment');
 const sessionAppBuild = document.getElementById('sessionAppBuild');
 const sessionHistory = document.getElementById('sessionHistory');
 const sessionPreview = document.getElementById('sessionPreview');
+const sessionSyncOptions = document.getElementById('new-session-sync');
+const sessionEnableSync = document.getElementById('session-enable-sync');
+const sessionCaptureBodies = document.getElementById('session-capture-bodies');
+sessionEnableSync.addEventListener('change', () => { sessionCaptureBodies.disabled = !sessionEnableSync.checked; });
 const sessionFilter = document.getElementById('sessionFilter');
 const sessionError = document.getElementById('sessionNameError');
 const saveSessionButton = document.getElementById('saveSessionName');
@@ -1045,6 +1057,8 @@ let sessionOptions = getDefaultOptions();
 let knownSessions = [];
 let sessionFormMode;
 let sessionPreviewTimer;
+registerPanelAction('open-session-sync-dashboard', () => openLocalServer());
+registerPanelAction('open-report-sync-dashboard', () => openLocalServer());
 
 function updateSessionDisplay() {
     const current = knownSessions.at(-1);
@@ -1103,6 +1117,12 @@ function showSessionForm(mode) {
     sessionNameInput.value = creating ? '' : sessionOptions.sessionName;
     fillSessionEditor(creating || !editingCharter ? undefined : current);
     sessionPreview.hidden = !creating;
+    sessionSyncOptions.hidden = !creating || !localServerStatus.paired;
+    if (creating) {
+        sessionEnableSync.checked = true;
+        sessionCaptureBodies.checked = true;
+        sessionCaptureBodies.disabled = false;
+    }
     saveSessionButton.textContent = creating ? 'Start Session' : 'Save';
     if (creating) {
         previewNewSession();
@@ -1149,7 +1169,9 @@ sessionForm.addEventListener('submit', async event => {
         } else {
             const {sessions} = await sendPanelAction(mode === 'new' ? 'startSession' : 'editSessionCharter', undefined, {
                 label: sessionNameInput.value, charter: sessionCharterInput.value, sessionId: sessionHistory.value,
-                applicationEnvironment: sessionAppEnvironment.value, applicationBuild: sessionAppBuild.value
+                applicationEnvironment: sessionAppEnvironment.value, applicationBuild: sessionAppBuild.value,
+                syncSession: mode === 'new' && localServerStatus.paired && sessionEnableSync.checked,
+                captureBodies: sessionCaptureBodies.checked
             });
             knownSessions = sessions;
         }
@@ -1384,16 +1406,17 @@ function renderSavedNote(note, open) {
         closing.textContent = 'Closing note: ' + note.closingNote;
         content.append(closing);
     }
-    if (Array.isArray(note.recordings) && note.recordings.length) {
-        const recordings = document.createElement('ul');
-        recordings.className = 'note-recordings';
-        recordings.setAttribute('aria-label', 'Attached recordings');
-        for (const filename of note.recordings) {
-            const recording = document.createElement('li');
-            recording.textContent = filename;
-            recordings.append(recording);
+    for (const [label, files] of [['Attached recordings', note.recordings], ['Attached saved pages', note.pages]]) {
+        if (!Array.isArray(files) || !files.length) continue;
+        const list = document.createElement('ul');
+        list.className = 'note-recordings';
+        list.setAttribute('aria-label', label);
+        for (const filename of files) {
+            const file = document.createElement('li');
+            file.textContent = filename;
+            list.append(file);
         }
-        content.append(recordings);
+        content.append(list);
     }
 
     if (closable || (note.status === 'open' && note.type !== 'note')) {
@@ -1790,6 +1813,9 @@ function saveNotesAs() {
                     note.recordings.forEach(filename => {
                         content += `- ${filename}\n`;
                     });
+                }
+                if (Array.isArray(note.pages) && note.pages.length) {
+                    content += '\nSaved pages\n' + note.pages.map(filename => '- ' + filename).join('\n') + '\n';
                 }
 
                 content += '\n';

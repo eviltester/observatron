@@ -4,7 +4,7 @@ const actionsHistoryPageSize = 50;
 let actionsHistoryOperation = Promise.resolve();
 let actionsHistoryKeys;
 let actionsHistorySequence = 0;
-const pageActionKinds = new Set(['click', 'double-click', 'input', 'scroll', 'resize']);
+const pageActionKinds = new Set(['click', 'double-click', 'drag', 'input', 'scroll', 'resize']);
 
 function withActionsHistory(edit) {
     const operation = actionsHistoryOperation.then(async () => {
@@ -95,6 +95,11 @@ async function storeActions(keys, records) {
     for (const [key] of records) keys.splice(actionKeyIndex(keys, key), 0, key);
 }
 
+function validActionSelectors(selectors) {
+    return Array.isArray(selectors) && selectors.length > 0 && selectors.length <= 8 &&
+        selectors.every(selector => typeof selector === 'string' && selector.length > 0 && selector.length <= 256);
+}
+
 async function recordActionsHistory(entries, sender) {
     const tabId = sender.tab?.id;
     if (!Number.isInteger(tabId) || tabId < 0 || !Number.isInteger(sender.frameId) ||
@@ -102,7 +107,9 @@ async function recordActionsHistory(entries, sender) {
 
     const tabUrl = sender.tab.pendingUrl || sender.tab.url;
     const mainFrame = sender.frameId === 0;
-    if (actionsHistoryLimit(options.actionsHistoryLimit) === 0 || !isPageInObservedScope(tabUrl, options) ||
+    const sync = globalThis.observatronSync;
+    const target = sync?.target(tabUrl);
+    if ((!target && actionsHistoryLimit(options.actionsHistoryLimit) === 0) || !isPageInObservedScope(tabUrl, options) ||
         (mainFrame && !isPageInObservedScope(sender.url, options))) return;
 
     const actions = entries.flatMap(entry => {
@@ -113,15 +120,22 @@ async function recordActionsHistory(entries, sender) {
             pageUrl: mainFrame ? url : (sender.tab.url || tabUrl).slice(0, 2048)};
         if (!mainFrame) Object.assign(action, {frameUrl: url, frameId: sender.frameId});
         const {selectors, x, y, width, height} = entry;
-        if (Array.isArray(selectors) && selectors.length <= 8 && selectors.length &&
-            selectors.every(selector => typeof selector === 'string' && selector.length > 0 && selector.length <= 256)) {
-            action.selectors = selectors;
+        if (validActionSelectors(selectors)) action.selectors = selectors;
+        if (entry.kind === 'drag') {
+            const {start, end, targetSelectors, cancelled} = entry.drag ?? {};
+            if (![start, end].every(point => Number.isFinite(point?.x) && Number.isFinite(point?.y))) return [];
+            action.drag = {start: {x: start.x, y: start.y}, end: {x: end.x, y: end.y}};
+            if (validActionSelectors(targetSelectors)) action.drag.targetSelectors = targetSelectors;
+            if (cancelled === true) action.drag.cancelled = true;
         }
         if (entry.kind === 'scroll' && Number.isFinite(x) && Number.isFinite(y)) Object.assign(action, {x, y});
         if (entry.kind === 'resize' && Number.isFinite(width) && Number.isFinite(height)) Object.assign(action, {width, height});
         return [action];
     });
     if (!actions.length) return;
+    if (target) for (const action of actions) {
+        if (action.time >= target.since) void sync.record('action', action, {tabId, time: action.time}, target);
+    }
 
     await withActionsHistory(async keys => {
         const limit = actionsHistoryLimit(options.actionsHistoryLimit);

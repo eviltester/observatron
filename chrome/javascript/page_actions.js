@@ -2,13 +2,19 @@
 
 const recordPageAction = (() => {
     const pending = new Map();
+    const dragThreshold = 5;
+    let pointerDrag;
+    let nativeDrag;
     let flushTimer;
     let enabled = true;
     let settingsChanged = false;
+    let historyLimit;
+    let syncState;
 
-    function applySettings(settings) {
-        enabled = settings?.actionsHistoryLimit !== 0;
+    function applySettings() {
+        enabled = historyLimit !== 0 || syncState === 'recording';
         if (!enabled) {
+            pointerDrag = nativeDrag = undefined;
             pending.clear();
             clearTimeout(flushTimer);
             flushTimer = undefined;
@@ -16,13 +22,32 @@ const recordPageAction = (() => {
     }
 
     chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes.observatron) return;
+        if (area !== 'local' || !(changes.observatron || changes.observatronSyncRecording)) return;
         settingsChanged = true;
-        applySettings(changes.observatron.newValue);
+        if (changes.observatron) historyLimit = changes.observatron.newValue?.actionsHistoryLimit;
+        if (changes.observatronSyncRecording) syncState = changes.observatronSyncRecording.newValue?.state;
+        applySettings();
     });
-    chrome.storage.local.get('observatron').then(({observatron}) => {
-        if (!settingsChanged) applySettings(observatron);
+    chrome.storage.local.get(['observatron', 'observatronSyncRecording']).then(({observatron, observatronSyncRecording}) => {
+        if (!settingsChanged) {
+            historyLimit = observatron?.actionsHistoryLimit;
+            syncState = observatronSyncRecording?.state;
+            applySettings();
+        }
     }).catch(() => {});
+
+    function actionSelectors(element) {
+        const selectors = [];
+        for (let node = element; node?.isConnected; node = node.getRootNode().host) {
+            selectors.unshift(elementCssSelector(node));
+        }
+        return selectors;
+    }
+
+    function isObservatronElement(element) {
+        return element && [globalThis.observatronHudHost, globalThis.observatronRegionSelectorHost,
+            globalThis.observatronRegionRecordingHost].includes(element);
+    }
 
     function flush(immediate) {
         clearTimeout(flushTimer);
@@ -32,20 +57,13 @@ const recordPageAction = (() => {
         if (immediate) actions.push(immediate);
         if (!actions.length) return;
 
-        const entries = actions.map(({element, ...action}) => {
-            const selectors = [];
-            for (let node = element; node?.isConnected; node = node.getRootNode().host) {
-                selectors.unshift(elementCssSelector(node));
-            }
-            return {...action, selectors};
-        });
+        const entries = actions.map(({element, ...action}) => ({...action, selectors: action.selectors ?? actionSelectors(element)}));
         void chrome.runtime.sendMessage({method: 'recordPageActions', entries}).catch(() => {});
     }
 
     function record(kind, event, element, position = {}) {
         if (!enabled || !event.isTrusted || (kind === 'resize' && globalThis.observatronEmulatingViewport)) return;
-        if (element && [globalThis.observatronHudHost, globalThis.observatronRegionSelectorHost,
-            globalThis.observatronRegionRecordingHost].includes(element)) return;
+        if (isObservatronElement(element)) return;
         const action = {kind, url: location.href, time: performance.timeOrigin + event.timeStamp, element, ...position};
         if (kind === 'click' || kind === 'double-click') {
             flush(action);
@@ -57,6 +75,79 @@ const recordPageAction = (() => {
     }
 
     const eventElement = event => event.composedPath().find(node => node.nodeType === 1);
+    const point = event => ({x: event.clientX, y: event.clientY});
+    const exceedsThreshold = (start, event) => Math.hypot(event.clientX - start.x, event.clientY - start.y) >= dragThreshold;
+    const passiveCapture = {capture: true, passive: true};
+
+    function dragSource(event) {
+        const element = eventElement(event);
+        if (!enabled || !event.isTrusted || !element || isObservatronElement(element)) return;
+        return {url: location.href, start: point(event), selectors: actionSelectors(element)};
+    }
+
+    function releaseTarget(event) {
+        // A site's pointer capture can make pointerup target the source even when released elsewhere.
+        let target = document.elementFromPoint(event.clientX, event.clientY);
+        while (target?.shadowRoot) {
+            const inner = target.shadowRoot.elementFromPoint?.(event.clientX, event.clientY);
+            if (!inner || inner === target) break;
+            target = inner;
+        }
+        return target;
+    }
+
+    function recordDrag({start, selectors, url}, event, target, cancelled = false) {
+        const drag = {start, end: point(event)};
+        if (cancelled) drag.cancelled = true;
+        if (!isObservatronElement(target)) drag.targetSelectors = actionSelectors(target);
+        flush({kind: 'drag', url, time: performance.timeOrigin + event.timeStamp, selectors, drag});
+    }
+
+    window.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+        const source = dragSource(event);
+        nativeDrag = undefined;
+        pointerDrag = source && {...source, pointerId: event.pointerId, moved: false};
+    }, passiveCapture);
+    window.addEventListener('pointermove', event => {
+        if (!event.isTrusted || pointerDrag?.pointerId !== event.pointerId) return;
+        if (!(event.buttons & 1)) pointerDrag = undefined;
+        else if (!pointerDrag.moved) pointerDrag.moved = exceedsThreshold(pointerDrag.start, event);
+    }, passiveCapture);
+    window.addEventListener('pointerup', event => {
+        if (!event.isTrusted || event.button !== 0 || pointerDrag?.pointerId !== event.pointerId) return;
+        const source = pointerDrag;
+        pointerDrag = undefined;
+        if (source.moved || exceedsThreshold(source.start, event)) recordDrag(source, event, releaseTarget(event));
+    }, passiveCapture);
+    window.addEventListener('pointercancel', event => {
+        if (event.isTrusted && pointerDrag?.pointerId === event.pointerId) pointerDrag = undefined;
+    }, passiveCapture);
+    window.addEventListener('blur', () => { pointerDrag = undefined; });
+
+    // Chrome cancels the pointer stream when an HTML drag starts. Record its drop events separately.
+    window.addEventListener('dragstart', event => {
+        const source = dragSource(event);
+        if (!source) return;
+        nativeDrag = {...source, start: pointerDrag?.start ?? source.start};
+        const started = nativeDrag;
+        setTimeout(() => {
+            if (nativeDrag === started && event.defaultPrevented) nativeDrag = undefined;
+        }, 0);
+    }, passiveCapture);
+    window.addEventListener('drop', event => {
+        if (!event.isTrusted || !nativeDrag) return;
+        const source = nativeDrag;
+        pointerDrag = nativeDrag = undefined;
+        recordDrag(source, event, eventElement(event));
+    }, passiveCapture);
+    window.addEventListener('dragend', event => {
+        if (!event.isTrusted || !nativeDrag) return;
+        const source = nativeDrag;
+        pointerDrag = nativeDrag = undefined;
+        recordDrag(source, event, undefined, event.dataTransfer?.dropEffect === 'none');
+    }, passiveCapture);
+
     window.addEventListener('dblclick', event => record('double-click', event, eventElement(event)), true);
     window.addEventListener('input', event => record('input', event, eventElement(event)), true);
     window.addEventListener('scroll', event => {
@@ -66,6 +157,9 @@ const recordPageAction = (() => {
     }, {capture: true, passive: true});
     window.addEventListener('resize', event => record('resize', event, undefined,
         {width: window.innerWidth, height: window.innerHeight}), {passive: true});
-    window.addEventListener('pagehide', () => flush());
+    window.addEventListener('pagehide', () => {
+        pointerDrag = nativeDrag = undefined;
+        flush();
+    });
     return record;
 })();

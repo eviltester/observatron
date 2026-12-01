@@ -11,7 +11,18 @@ const hudDestinationKey = tabId => `${hudVisibilityKey(tabId)}:destination`;
 const regionRecordingRequestKey = tabId => `observatron-region-recording:${tabId}`;
 const noteLaunchPageKey = tabId => `observatron-note-launch:${tabId}`;
 const actionsHistoryKeyPrefix = 'observatron-action:';
-const pageActionLabels = {click: 'Click', 'double-click': 'Double-click', input: 'Input', scroll: 'Scroll', resize: 'Resize'};
+const pageActionLabels = {click: 'Click', 'double-click': 'Double-click', drag: 'Drag and drop',
+    input: 'Input', scroll: 'Scroll', resize: 'Resize'};
+
+function actionDragDetails({selectors, drag}) {
+    if (!drag) return [];
+    const describe = (point, chain) => [
+        Array.isArray(chain) && chain.length && chain.join(' → '),
+        Number.isFinite(point?.x) && Number.isFinite(point?.y) && `${point.x}, ${point.y} px`
+    ].filter(Boolean).join(' · ');
+    return [['From', describe(drag.start, selectors)],
+        [drag.cancelled ? 'Cancelled at' : 'To', describe(drag.end, drag.targetSelectors)]];
+}
 const recentActivitySources = {user: 'User events', traffic: 'Traffic matches', 'network-errors': 'Network errors', console: 'Console'};
 async function readTabZoom(tabId) {
     return chrome.tabs.getZoom?.(tabId).catch(() => undefined);

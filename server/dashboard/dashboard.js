@@ -1,0 +1,402 @@
+const el = id => document.getElementById(id);
+const overview = document.querySelector('.overview');
+const errorMessage = el('error');
+const detail = el('detail');
+const eventDetail = el('event-detail');
+const filters = el('filters');
+const pairingDialog = el('pairing-dialog');
+const pairingStatus = el('pairing-status');
+const pairingKey = el('pairing-key');
+const showKey = el('show-key');
+const views = [...document.querySelectorAll('[data-view]')];
+const labels = {action: 'User action', page: 'Page', request: 'HTTP request', console: 'Console', review: 'Review',
+    finding: 'Monitor finding', note: 'Note', attachment: 'Evidence', 'capture-gap': 'Recording gap', session: 'Session'};
+const route = location.pathname.replace(/\/$/, '');
+const sessionId = /^\/session\/([^/]+)$/.exec(route)?.[1];
+const archivePage = route === '/sessions';
+if (!route) el('nav-home').setAttribute('aria-current', 'page');
+if (archivePage) {
+    el('nav-sessions').setAttribute('aria-current', 'page');
+    el('session-list-title').textContent = 'Sessions';
+    el('all-sessions').hidden = true;
+    document.title = 'Sessions | Observatron Server';
+}
+let view = 'timeline';
+let selectedEvent;
+let currentEvents = [];
+let next;
+let version = 0;
+let refreshing = false;
+let selectionVersion = 0;
+const selectedNotes = new Set();
+const excludedNotes = new Set();
+let refreshSelectedNote = false;
+let pairingReady = false;
+let dashboardAccess;
+let sessionListVersion;
+
+function element(parent, tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = text;
+    parent.append(node);
+    return node;
+}
+
+function showError(error) {
+    errorMessage.textContent = error?.message || '';
+    errorMessage.hidden = !error;
+}
+
+async function api(path, options) {
+    const url = '/api/v1/' + path;
+    let response = await fetch(url, options);
+    if (response.status === 401) {
+        if (!dashboardAccess) {
+            dashboardAccess = fetch('/api/v1/dashboard', {method: 'POST'})
+                .then(response => {
+                    if (!response.ok) throw new Error('Could not open the local dashboard. Restart Observatron Server and try again.');
+                }).finally(() => { dashboardAccess = undefined; });
+        }
+        await dashboardAccess;
+        response = await fetch(url, options);
+    }
+    if (!response.ok) {
+        throw Object.assign(new Error((await response.json()).error), {status: response.status});
+    }
+    return response;
+}
+const get = path => api(path).then(response => response.json());
+const path = suffix => 'sessions/' + sessionId + suffix;
+const moment = value => new Date(value).toLocaleString();
+const count = value => value.toLocaleString();
+const storageSize = bytes => {
+    if (bytes < 1024) return count(bytes) + ' B';
+    const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+    return bytes < 1024 ** 2 ? format.format(bytes / 1024) + ' KiB' : format.format(bytes / 1024 ** 2) + ' MiB';
+};
+const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
+
+async function loadSessions() {
+    const {sessions, capturedBytes, storageBytes, pairingReady: keyExists} = await get('sessions');
+    pairingReady = Boolean(keyExists);
+    el('pairing').disabled = false;
+    if (!archivePage) {
+        el('storage').textContent = storageSize(capturedBytes) + ' of session data';
+        el('storage').title = storageSize(storageBytes) + ' on disk including the database';
+        el('total-sessions').textContent = count(sessions.length);
+        for (const field of ['observations', 'notes', 'evidence']) {
+            el('total-' + field).textContent = count(sessions.reduce((total, session) => total + session[field], 0));
+        }
+        overview.hidden = false;
+    }
+    el('initial').hidden = sessions.length > 0;
+    el('session-list').hidden = false;
+    el('setup-first').textContent = pairingReady
+        ? 'A pairing key is ready. Pairing lets Observatron connect. Session data arrives once session sync is on.'
+        : 'Generate a pairing key here to connect Observatron.';
+    const displayed = archivePage ? sessions : sessions.slice(0, 5);
+    const listVersion = JSON.stringify(displayed);
+    if (listVersion !== sessionListVersion) {
+        sessionListVersion = listVersion;
+        const focus = document.activeElement?.dataset.session;
+        el('sessions').replaceChildren();
+        for (const session of displayed) {
+            const item = element(el('sessions'), 'li');
+            const link = element(item, 'a');
+            link.href = '/session/' + encodeURIComponent(session.id);
+            link.dataset.session = session.id;
+            const title = element(link, 'span');
+            element(title, 'strong', session.name);
+            element(title, 'small', sessionState(session.state) + ' · ' + moment(session.startedAt));
+            const summary = element(link, 'span');
+            element(summary, 'small', count(session.observations) + ' captured · ' + count(session.notes) + ' notes');
+            if (session.lastActivity !== null) element(summary, 'small', 'Latest activity · ' + moment(session.lastActivity));
+            if (focus === session.id) link.focus();
+        }
+    }
+}
+
+async function loadSession() {
+    const session = await get(path(''));
+    pairingReady = session.pairingReady;
+    el('pairing').disabled = false;
+    detail.hidden = false;
+    document.title = session.name + ' | Observatron Server';
+    el('session-title').textContent = session.name;
+    el('session-meta').textContent = [sessionState(session.state), moment(session.startedAt), session.environment?.browser,
+        session.environment?.browserVersion, session.environment?.os, session.environment?.applicationEnvironment,
+        session.environment?.applicationBuild].filter(Boolean).join(' · ');
+    el('charter').textContent = session.charter || '';
+    el('charter').hidden = !session.charter;
+    const hasCaptures = Object.entries(session.totals).some(([kind, value]) => kind !== 'session' && value > 0);
+    el('session-message').hidden = hasCaptures;
+    el('session-message').textContent = session.state === 'recording'
+        ? 'Waiting for captures. Browse an observed domain or save a note in this session.'
+        : 'This session has no captured entries yet.';
+    el('delete').hidden = session.state !== 'finished';
+    const totals = el('session-totals');
+    totals.replaceChildren();
+    for (const [kind, label] of [['action', 'Actions'], ['request', 'Requests'], ['console', 'Console'],
+        ['finding', 'Monitor findings'], ['note', 'Notes'], ['attachment', 'Evidence']]) {
+        const item = element(totals, 'div');
+        element(item, 'dt', label);
+        element(item, 'dd', (session.totals?.[kind] ?? 0).toLocaleString());
+    }
+    const tab = el('tab');
+    const selected = tab.value;
+    tab.replaceChildren(new Option('All tabs', ''), ...session.tabs.map(label => new Option(label, label)));
+    if (session.tabs.includes(selected)) tab.value = selected;
+}
+
+function setSelection() {
+    const control = el('select-notes');
+    control.indeterminate = control.checked ? excludedNotes.size > 0 : selectedNotes.size > 0;
+}
+
+function params() {
+    const query = new URLSearchParams();
+    for (const id of ['q', 'url', 'tab', 'kind', 'from', 'to']) {
+        const value = el(id).value.trim();
+        if (!value || (id === 'kind' && view !== 'timeline')) continue;
+        query.set(id, ['from', 'to'].includes(id) ? new Date(value).valueOf() : value);
+    }
+    return query;
+}
+
+async function loadEvents(older = false) {
+    const request = ++version;
+    const query = params();
+    if (older && next) query.set('before', next);
+    const result = await get(path('/' + view + '?' + query));
+    if (request !== version) return;
+    currentEvents = older ? [...currentEvents, ...result.events] : result.events;
+    next = result.next;
+    const list = el('events');
+    list.replaceChildren();
+    el('empty').hidden = currentEvents.length > 0;
+    el('empty').textContent = [...query.keys()].length ? 'No entries match these filters.'
+        : ({timeline: 'No timeline entries yet.', traffic: 'No HTTP requests have synced for this session yet.',
+            notes: 'Save a note in Observatron to review it here.'})[view];
+    el('more').hidden = !next;
+    for (const event of currentEvents) {
+        const li = element(list, 'li');
+        if (view === 'notes') {
+            const checkbox = element(li, 'input');
+            checkbox.type = 'checkbox';
+            checkbox.setAttribute('aria-label', 'Include ' + event.title);
+            checkbox.checked = el('select-notes').checked ? !excludedNotes.has(event.id) : selectedNotes.has(event.id);
+            checkbox.addEventListener('change', () => {
+                if (el('select-notes').checked) {
+                    if (checkbox.checked) excludedNotes.delete(event.id);
+                    else excludedNotes.add(event.id);
+                } else {
+                    if (checkbox.checked) selectedNotes.add(event.id);
+                    else selectedNotes.delete(event.id);
+                }
+                setSelection();
+            });
+        }
+        const button = element(li, 'button');
+        button.type = 'button';
+        button.setAttribute('aria-pressed', String(selectedEvent?.id === event.id));
+        element(button, 'small', moment(event.time) + ' · ' + (labels[event.kind] || event.kind) + (event.tab ? ' · ' + event.tab : ''));
+        element(button, 'strong', event.title);
+        button.addEventListener('click', () => {
+            list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+            button.setAttribute('aria-pressed', 'true');
+            inspect(event).catch(showError);
+        });
+    }
+    const fresh = currentEvents.find(event => event.id === selectedEvent?.id);
+    if (fresh && (refreshSelectedNote || JSON.stringify(fresh) !== JSON.stringify(selectedEvent))) await inspect(fresh);
+}
+
+async function selectView(value) {
+    view = value;
+    selectedEvent = undefined;
+    selectionVersion++;
+    eventDetail.hidden = true;
+    el('kind-filter').hidden = view !== 'timeline';
+    el('report-tools').hidden = view !== 'notes';
+    for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    await loadEvents();
+}
+
+function evidence(parent, event) {
+    const {filename, error} = event.data;
+    if (!event.ready) { element(parent, 'p', filename + ' · ' + (error || 'Upload pending')); return; }
+    const url = '/api/v1/' + path('/attachments/' + encodeURIComponent(event.id));
+    const link = element(parent, 'a', filename);
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    if (/\.(png|jpe?g)$/i.test(filename)) {
+        const img = element(parent, 'img');
+        img.src = url;
+        img.alt = filename;
+    } else if (/\.webm$/i.test(filename)) {
+        const video = element(parent, 'video');
+        video.src = url;
+        video.controls = true;
+    }
+}
+
+async function inspect(event) {
+    selectedEvent = event;
+    refreshSelectedNote = false;
+    const request = ++selectionVersion;
+    eventDetail.hidden = false;
+    eventDetail.replaceChildren();
+    element(eventDetail, 'h3', event.title);
+    element(eventDetail, 'small', moment(event.time) + (event.tab ? ' · ' + event.tab : ''));
+    if (event.kind === 'attachment') { evidence(eventDetail, event); return; }
+    if (event.kind === 'request') {
+        const data = event.data;
+        const facts = element(eventDetail, 'dl');
+        for (const [label, value] of [['Method', data.method], ['URL', data.url], ['Status', data.status],
+            ['Timing', data.duration === undefined ? undefined : data.duration + ' ms'], ['Result', data.result], ['Page', data.pageUrl]]) {
+            if (value === undefined) continue;
+            element(facts, 'dt', label);
+            element(facts, 'dd', value);
+        }
+        for (const [label, headers, body] of [['Request', data.requestHeaders, data.requestBody], ['Response', data.responseHeaders, data.responseBody]]) {
+            const section = element(eventDetail, 'details');
+            section.open = true;
+            element(section, 'summary', label + (body ? ' · ' + body.state : ''));
+            if (headers && Object.keys(headers).length) element(section, 'pre', JSON.stringify(headers, null, 2));
+            if (body?.text) element(section, 'pre', body.text);
+        }
+        return;
+    }
+    if (event.kind === 'action' && event.data.drag) {
+        const {drag, selectors, pageUrl, frameUrl} = event.data;
+        const describe = (chain, point) => [chain?.join(' → '), point && point.x + ', ' + point.y + ' px'].filter(Boolean).join(' · ');
+        const facts = element(eventDetail, 'dl');
+        for (const [label, value] of [['Page', pageUrl], ['Frame', frameUrl], ['From', describe(selectors, drag.start)],
+            [drag.cancelled ? 'Cancelled at' : 'To', describe(drag.targetSelectors, drag.end)]]) {
+            if (!value) continue;
+            element(facts, 'dt', label);
+            element(facts, 'dd', value);
+        }
+        return;
+    }
+    element(eventDetail, 'pre', event.kind === 'note' ? event.data.text : JSON.stringify(event.data, null, 2));
+    if (event.kind !== 'note') return;
+    if (event.data.closingNote) element(eventDetail, 'p', 'Closing note · ' + event.data.closingNote);
+    if (event.data.recentActivity?.events?.length) {
+        const activity = element(eventDetail, 'details');
+        element(activity, 'summary', 'Recent activity (' + event.data.recentActivity.events.length + ')');
+        element(activity, 'pre', JSON.stringify(event.data.recentActivity.events, null, 2));
+    }
+    const names = [...new Set([...(event.data.screenshots || []), ...(event.data.recordings || []), ...(event.data.pages || [])])];
+    const around = new URLSearchParams({tab: event.tab ?? '', from: event.time - 30000, to: event.time + 30000, limit: 20});
+    const [assets, neighbours] = await Promise.all([
+        Promise.all(names.map(name => get(path('/timeline?' + new URLSearchParams({kind: 'attachment', q: name}))))),
+        event.tab ? get(path('/timeline?' + around)) : {events: []}
+    ]);
+    if (request !== selectionVersion) return;
+    if (names.length) element(eventDetail, 'h3', 'Evidence');
+    names.forEach((name, i) => {
+        const asset = assets[i].events.find(item => item.data.filename === name);
+        if (!asset || (!asset.ready && !asset.data.error)) refreshSelectedNote = true;
+        if (asset) evidence(eventDetail, asset);
+        else element(eventDetail, 'p', name + ' · Attachment not received');
+    });
+    const nearby = neighbours.events.filter(item => item.id !== event.id);
+    if (nearby.length) {
+        element(eventDetail, 'h3', 'Nearby events');
+        const list = element(eventDetail, 'ul');
+        for (const item of nearby) {
+            const button = element(element(list, 'li'), 'button', item.title);
+            button.type = 'button';
+            button.addEventListener('click', () => inspect(item).catch(showError));
+        }
+    }
+}
+
+function setPairingStatus(message) {
+    pairingStatus.textContent = message;
+    pairingStatus.hidden = !message;
+}
+
+for (const button of document.querySelectorAll('[data-pairing]')) button.addEventListener('click', () => {
+    el('pairing-address').textContent = location.origin;
+    showKey.hidden = false;
+    showKey.textContent = pairingReady ? 'Show pairing key' : 'Generate pairing key';
+    el('pairing-result').hidden = true;
+    setPairingStatus('');
+    pairingDialog.showModal();
+});
+pairingDialog.addEventListener('close', () => { pairingKey.value = ''; });
+showKey.addEventListener('click', async () => {
+    showKey.disabled = true;
+    try {
+        const response = await api('pairing', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({generate: !pairingReady})});
+        const {key} = await response.json();
+        pairingReady = true;
+        if (!pairingDialog.open) return;
+        pairingKey.value = key;
+        el('pairing-result').hidden = false;
+        showKey.hidden = true;
+        el('copy-key').focus();
+    } catch (error) { setPairingStatus(error.message); }
+    finally { showKey.disabled = false; }
+});
+el('copy-key').addEventListener('click', async () => {
+    try {
+        await navigator.clipboard.writeText(pairingKey.value);
+        setPairingStatus('Pairing key copied.');
+    } catch {
+        pairingKey.select();
+        setPairingStatus('Copy the selected key.');
+    }
+});
+el('refresh').addEventListener('click', refresh);
+for (const button of views) button.addEventListener('click', () => selectView(button.dataset.view).catch(showError));
+filters.addEventListener('submit', event => { event.preventDefault(); loadEvents().catch(showError); });
+el('more').addEventListener('click', () => loadEvents(true).catch(showError));
+el('select-notes').addEventListener('change', () => {
+    selectedNotes.clear();
+    excludedNotes.clear();
+    setSelection();
+    loadEvents().catch(showError);
+});
+el('delete').addEventListener('click', async () => {
+    if (!confirm('Delete this completed session and its server evidence?')) return;
+    try {
+        await api(path(''), {method: 'DELETE'});
+        location.assign('/sessions');
+    } catch (error) { showError(error); }
+});
+for (const button of document.querySelectorAll('[data-export]')) button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+        const response = await api(path('/export'), {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({format: button.dataset.export, notes: [...selectedNotes], excluded: [...excludedNotes],
+                all: el('select-notes').checked})});
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = 'observatron-report.zip';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
+});
+async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+        if (sessionId) {
+            await loadSession();
+            if (currentEvents.length <= 50) await loadEvents();
+        } else await loadSessions();
+        showError();
+    } catch (error) {
+        if ([404, 410].includes(error.status)) detail.hidden = true;
+        showError(error);
+    }
+    finally { refreshing = false; }
+}
+void refresh();
+setInterval(refresh, 4000);

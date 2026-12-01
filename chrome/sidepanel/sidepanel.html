@@ -55,8 +55,19 @@
                 <strong id="session-state" role="status"></strong>
                 <button id="editSessionName" type="button">Edit</button>
                 <button id="newSession" type="button">New Session</button>
+                <button id="open-session-sync-dashboard" type="button">Open Sync Dashboard</button>
             </div>
             <p class="session-folder">Folder <code id="sessionPath"></code></p>
+            <div class="session-sync-controls" data-session-sync-controls data-paired-only hidden>
+                <p data-sync-status role="status"></p>
+                <label data-sync-bodies hidden><input type="checkbox" checked> Capture HTTP text bodies</label>
+                <div class="control-row">
+                    <button type="button" data-sync-control="start" disabled>Start session syncing</button>
+                    <button type="button" data-sync-control="pause" title="Pause automatic capture. Saved notes and pending uploads can still sync." disabled>Pause session syncing</button>
+                    <button type="button" data-sync-control="finish" disabled>Finish session syncing</button>
+                </div>
+                <p data-sync-error role="alert" hidden></p>
+            </div>
             <details id="sessionCharterDisplay" hidden>
                 <summary>Session details</summary>
                 <p id="sessionCharterText"></p>
@@ -73,6 +84,11 @@
                 <select id="sessionHistory"></select>
             </label>
             <p id="sessionPreview" hidden></p>
+            <fieldset id="new-session-sync" hidden>
+                <legend>Session syncing</legend>
+                <label><input id="session-enable-sync" type="checkbox" checked> Sync to server</label>
+                <label><input id="session-capture-bodies" type="checkbox" checked> Capture HTTP text bodies</label>
+            </fieldset>
             <div id="sessionCharterSetting">
                 <label for="sessionCharter">Charter</label>
                 <textarea id="sessionCharter" rows="4"></textarea>
@@ -373,6 +389,7 @@
                 </fieldset>
                 <ul id="note-region-attachments" aria-label="Captured regions" hidden></ul>
                 <ul id="note-recording-attachments" class="note-recordings" aria-label="Attached recordings" hidden></ul>
+                <label data-page-action><input id="note-capture-page" type="checkbox"> Attach saved page (MHTML)</label>
                 <div class="note-recent-activity">
                     <label><input id="note-include-activity" type="checkbox" aria-controls="note-activity-settings"> Add recent activity</label>
                     <div id="note-activity-settings" hidden>
@@ -621,6 +638,7 @@
             <div class="control-row">
                 <label for="report-session">Session</label>
                 <select id="report-session"></select>
+                <button id="open-report-sync-dashboard" type="button">Open Sync Dashboard</button>
             </div>
             <p id="report-empty" hidden>Start a session or save a note to build a report.</p>
             <div id="report-settings" hidden>
@@ -657,6 +675,7 @@
        <script src="monitor-tabs.js"></script>
        <script src="region_screenshot.js"></script>
        <script src="recent_activity.js"></script>
+       <script src="../options/sync_ui.js"></script>
        <script src="sidepanel.js"></script>
        <script src="actions_history.js"></script>
        <script src="session_report.js"></script>

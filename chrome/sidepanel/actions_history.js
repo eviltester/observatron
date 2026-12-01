@@ -48,7 +48,9 @@
 
             addDetail('Page', action.pageUrl);
             if (action.frameUrl) addDetail('Frame', action.frameUrl);
-            if (action.selectors?.length) addDetail('Locator', action.selectors.join(' → '));
+            if (action.drag) {
+                for (const [label, value] of actionDragDetails(action)) if (value) addDetail(label, value);
+            } else if (action.selectors?.length) addDetail('Locator', action.selectors.join(' → '));
             if (action.x !== undefined) addDetail('Scroll position', `${action.x}, ${action.y} px`);
             if (action.width !== undefined) addDetail('Viewport', `${action.width} × ${action.height} px`);
             return row;

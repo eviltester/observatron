@@ -49,7 +49,7 @@
         const video = URL.createObjectURL(blob);
         let filename;
         try {
-            ({filename} = await sendPanelAction('saveRegionRecording', undefined, {video}));
+            ({filename} = await sendPanelAction('saveRegionRecording', run.tab, {video}));
         } catch (error) {
             run.phase = 'readyToSave';
             showStatus(`Could not save the region recording. ${error.message}`, 'Retry Save');

@@ -130,7 +130,8 @@ function buildSessionReport(session, notes, outcome) {
             urls: [['Page', storedNotePageUrl(note)], ['Resource', noteUrl(note.resourceUrl)]].filter(([, url]) => url),
             closingNote: note.closingNote, recentActivity: note.recentActivity,
             screenshots: reportEvidencePaths(note.screenshots),
-            recordings: reportEvidencePaths(note.recordings)
+            recordings: reportEvidencePaths(note.recordings),
+            pages: reportEvidencePaths(note.pages)
         };
     });
     return {
@@ -219,9 +220,10 @@ function renderReportArticle(report, {folder, linkNotes = false} = {}) {
                 link(append(entry, 'div'), filename, url);
             }
         }
-        if (finding.recordings.length) {
+        const otherEvidence = [...finding.recordings, ...finding.pages];
+        if (otherEvidence.length) {
             const list = append(entry, 'ul');
-            for (const path of finding.recordings) {
+            for (const path of otherEvidence) {
                 link(append(list, 'li'), reportPathParts(path).at(-1) ?? path,
                     folder === undefined ? undefined : reportEvidenceLink(path, folder));
             }
@@ -423,8 +425,9 @@ function reportMarkdown(report, folder) {
             const url = reportEvidenceLink(path, folder);
             lines.push(`${url && reportImagePattern.test(filename) ? '!' : ''}${link(filename, url)}`, '');
         }
-        if (finding.recordings.length) {
-            lines.push(...finding.recordings.map(path => `- ${link(reportPathParts(path).at(-1) || path, reportEvidenceLink(path, folder))}`), '');
+        const otherEvidence = [...finding.recordings, ...finding.pages];
+        if (otherEvidence.length) {
+            lines.push(...otherEvidence.map(path => `- ${link(reportPathParts(path).at(-1) || path, reportEvidenceLink(path, folder))}`), '');
         }
     }
     return lines.join('\n');

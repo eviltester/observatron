@@ -254,6 +254,7 @@ function capturePageAllowed(session) {
 }
 
 function clearOutOfScopeCapture(session) {
+    globalThis.observatronSyncNetwork?.closeRequests(session, 'The tab left the observation scope');
     if (session.traffic) {
         session.traffic.requests.clear();
         session.traffic.revision++;
@@ -294,6 +295,7 @@ async function stopCapture(session, kind) {
 }
 
 function isCaptureDomainActive(session, domain) {
+    if (session.syncCapture) return true;
     return domain === 'Network' ? Boolean(session.traffic || session.networkErrors) : session.consoleSince !== undefined;
 }
 
@@ -340,6 +342,10 @@ function scheduleCaptureReportWrite(session) {
 
 function publishCaptureFindings(session, kind, items) {
     if (!items.length || session.closed) return;
+    if (kind !== 'console' && session.syncCapture) for (const item of items) {
+        const event = recentMonitorEvent(kind, item);
+        void globalThis.observatronSync?.record('finding', {...event, title: event.label}, {tabId: session.tabId, time: event.time});
+    }
     const report = session.report[kind];
     if (report.output !== 'notes') {
         addCaptureResults(session, kind, items);
@@ -352,7 +358,7 @@ function publishCaptureFindings(session, kind, items) {
         recent.unshift(summary);
         const {text, pageUrl, resourceUrl, findingSource, observedAt} = captureFindingNote(kind, item);
         void saveNoteFromMessage(`@AutoNote ${text}`, {
-            pageUrl, resourceUrl,
+            pageUrl, resourceUrl, tabId: session.tabId,
             metadata: readNoteViewport(session.tabId, pageUrl).then(view => ({...view, findingSource, observedAt}))
         }).catch(error => {
             const index = recent.indexOf(summary);
@@ -366,8 +372,10 @@ function publishCaptureFindings(session, kind, items) {
 }
 
 chrome.tabs.onRemoved.addListener(tabId => {
+    globalThis.observatronSyncNetwork?.closed(tabId);
     const session = captureSessions.get(tabId);
     if (session) {
+        globalThis.observatronSyncNetwork?.closeRequests(session, 'Tab closed');
         captureSessions.delete(tabId);
         session.closed = true;
         clearTimeout(session.flushTimer);
@@ -379,6 +387,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
 chrome.debugger.onDetach.addListener(({tabId}, reason) => {
     const session = captureSessions.get(tabId);
     if (!session?.targets) return;
+    globalThis.observatronSyncNetwork?.detached(session, reason);
     session.targets = undefined;
     session.rootFrameId = undefined;
     session.traffic = undefined;
@@ -404,10 +413,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         const target = {tabId: source.tabId, sessionId: params.sessionId};
         session.targets.set(target.sessionId, target);
         if (isCaptureDomainActive(session, 'Network')) void sendCaptureCommand(target, 'Network.enable');
-        if (session.consoleSince !== undefined) void sendCaptureCommand(target, 'Runtime.enable');
+        if (isCaptureDomainActive(session, 'Runtime')) void sendCaptureCommand(target, 'Runtime.enable');
         void sendCaptureCommand(target, 'Target.setAutoAttach', childTargets);
     } else if (method === 'Target.detachedFromTarget') {
         session.targets.delete(params.sessionId);
+        globalThis.observatronSyncNetwork?.closeRequests(session, 'Frame closed', `${params.sessionId}:`);
         for (const requests of [session.traffic?.requests, session.networkErrors?.requests]) {
             for (const key of requests?.keys() || []) {
                 if (key.startsWith(`${params.sessionId}:`)) requests.delete(key);
@@ -417,12 +427,17 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
         return;
     } else if (method.startsWith('Network.')) {
         const key = `${source.sessionId || ''}:${params.requestId}`;
+        globalThis.observatronSyncNetwork?.network(session, source, method, params, key);
         if (session.traffic) handleNetworkCapture(session, source, method, params, key);
         if (session.networkErrors) handleNetworkError(session, method, params, key);
-    } else if (session.consoleSince !== undefined && params?.timestamp >= session.consoleSince) {
+    } else if (params?.timestamp >= (session.consoleSince ?? Infinity) || params?.timestamp >= (session.syncCapture?.since ?? Infinity)) {
         const item = consoleCaptureResult(method, params);
         if (item && !item.location.startsWith(chrome.runtime.getURL(''))) {
-            publishCaptureFindings(session, 'console', [{...item, pageUrl: session.pageUrl}]);
+            const captured = {...item, pageUrl: session.pageUrl};
+            if (params.timestamp >= (session.syncCapture?.since ?? Infinity)) {
+                void globalThis.observatronSync?.record('console', captured, {tabId: session.tabId, time: params.timestamp});
+            }
+            if (params.timestamp >= (session.consoleSince ?? Infinity)) publishCaptureFindings(session, 'console', [captured]);
         }
     }
 });

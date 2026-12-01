@@ -1,0 +1,512 @@
+import { createServer } from 'node:http';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, writeFile, rename, rm, stat, open } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { pathToFileURL } from 'node:url';
+import archiver from 'archiver';
+
+const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const pairingKeyPattern = /^[\da-f]{64}$/i;
+const chunkSize = 8 * 1024 * 1024;
+const batchSize = 12 * 1024 * 1024;
+const kinds = new Set(['session', 'action', 'page', 'request', 'console', 'review', 'finding', 'note', 'attachment', 'capture-gap']);
+const dashboardFiles = new Map([['/', ['index.html', 'text/html']], ['/dashboard.js', ['dashboard.js', 'text/javascript']],
+    ['/dashboard.css', ['dashboard.css', 'text/css']]]);
+
+function fail(status, message) {
+    throw Object.assign(new Error(message), {status});
+}
+
+function json(response, value, status = 200) {
+    response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
+    response.end(JSON.stringify(value));
+}
+
+async function readBytes(request, limit) {
+    const buffers = [];
+    let size = 0;
+    for await (const chunk of request) {
+        size += chunk.length;
+        if (size > limit) fail(413, 'Upload exceeds the size limit.');
+        buffers.push(chunk);
+    }
+    return Buffer.concat(buffers);
+}
+
+async function readJson(request, limit = batchSize) {
+    const buffer = await readBytes(request, limit);
+    try { return JSON.parse(buffer.toString('utf8')); }
+    catch { fail(400, 'Invalid JSON.'); }
+}
+
+function identical(a, b) {
+    return typeof a === 'string' && a.length === b.length &&
+        Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+function readRange(header, size) {
+    if (!header) return;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+    if (!match || (!match[1] && !match[2]) || !size) return null;
+    const suffix = !match[1];
+    const start = suffix ? Math.max(0, size - Number(match[2])) : Number(match[1]);
+    const end = suffix || !match[2] ? size - 1 : Math.min(size - 1, Number(match[2]));
+    return Number.isSafeInteger(start) && start <= end ? {start, end} : null;
+}
+
+function validateEvent(event) {
+    if (!event || !uuid.test(event.sessionId) || typeof event.id !== 'string' || !event.id || event.id.length > 200 ||
+        !Number.isSafeInteger(event.sequence) || event.sequence < 1 || !Number.isFinite(event.time) ||
+        Math.abs(event.time) > 8.64e15 || !kinds.has(event.kind) || !event.data || typeof event.data !== 'object' ||
+        Array.isArray(event.data) || (event.tab !== undefined && (typeof event.tab !== 'string' || event.tab.length > 100))) {
+        fail(400, 'Invalid session event.');
+    }
+    if (event.kind === 'session' && (event.id !== event.sessionId || !['recording', 'paused', 'finished'].includes(event.data.state) ||
+        typeof event.data.name !== 'string')) fail(400, 'Invalid session details.');
+    if (event.kind === 'attachment' && (!uuid.test(event.id) || !Number.isSafeInteger(event.data.bytes) ||
+        event.data.bytes < 0 || typeof event.data.filename !== 'string')) fail(400, 'Invalid attachment details.');
+}
+
+function titleFor(event) {
+    const data = event.data;
+    if (event.kind === 'request') return [data.method, data.status, data.url].filter(Boolean).join(' ');
+    if (event.kind === 'action' && data.kind === 'drag') return 'Drag and drop';
+    const heading = [data.title, data.filename, data.text, data.message, data.label, data.kind, data.url]
+        .find(value => typeof value === 'string' && value.trim());
+    return heading?.trim().split('\n')[0].slice(0, 240) || event.kind;
+}
+
+function noteAttachments(note) {
+    return ['screenshots', 'recordings', 'pages'].flatMap(key => Array.isArray(note[key]) ? note[key] : []);
+}
+
+function activityLine(event) {
+    const date = new Date(event.time);
+    const source = Array.isArray(event.selectors) && event.selectors.join(' → ');
+    const {drag} = event;
+    const endpoint = (label, selectors, point) => [label, selectors,
+        Number.isFinite(point?.x) && Number.isFinite(point?.y) && point.x + ', ' + point.y + ' px'].filter(Boolean).join(' ');
+    const action = drag ? 'Drag and drop' : event.kind || event.label || event.source;
+    return [Number.isFinite(date.valueOf()) && date.toISOString(), action, event.pageUrl,
+        drag ? endpoint('From', source, drag.start) : source,
+        drag && endpoint(drag.cancelled ? 'Cancelled at' : 'To', Array.isArray(drag.targetSelectors) &&
+            drag.targetSelectors.join(' → '), drag.end), event.detail].filter(Boolean).join(' · ');
+}
+
+function reportText(session, notes, evidenceLinks) {
+    const lines = ['# ' + session.name, '', session.charter || '', '', '## Environment', '',
+        ...Object.entries(session.environment || {}).filter(([, value]) => value).map(([key, value]) => '- ' + key + ' · ' + value), '', '## Notes', ''];
+    for (const {data} of notes) {
+        lines.push('### ' + (data.type || 'Note') + (data.status ? ' · ' + data.status : ''), '',
+            data.timestamp || '', '', data.text || '', '');
+        if (data.pageUrl) lines.push('Page · ' + data.pageUrl, '');
+        if (data.closingNote) lines.push('Closing note · ' + data.closingNote, '');
+        const activity = data.recentActivity?.events ?? [];
+        if (activity.length) lines.push('#### Recent activity', '', ...activity.map(event => '- ' + activityLine(event)), '');
+        const attachments = noteAttachments(data);
+        if (attachments.length) lines.push('#### Evidence', '');
+        for (const filename of attachments) {
+            const path = evidenceLinks.get(filename);
+            const label = String(filename).replace(/[\[\]]/g, '');
+            const image = /\.(png|jpe?g)$/i.test(filename) ? '!' : '';
+            lines.push(path ? '- ' + image + '[' + label + '](' + path + ')' : '- ' + label + ' (unavailable)');
+        }
+        lines.push('');
+    }
+    return lines.join('\n');
+}
+
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char =>
+    ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[char]);
+
+function reportHtml(session, notes, evidenceLinks) {
+    const environment = Object.entries(session.environment || {}).filter(([, value]) => value)
+        .map(([key, value]) => '<dt>' + escapeHtml(key) + '</dt><dd>' + escapeHtml(value) + '</dd>').join('');
+    const articles = notes.map(({data}) => {
+        const activity = (data.recentActivity?.events ?? []).map(event => '<li>' + escapeHtml(activityLine(event)) + '</li>').join('');
+        const evidence = noteAttachments(data).map(filename => {
+            const path = evidenceLinks.get(filename);
+            const label = escapeHtml(filename);
+            if (!path) return '<li>' + label + ' (unavailable)</li>';
+            const image = /\.(png|jpe?g)$/i.test(filename) ? '<br><img width="600" alt="' + label + '" src="' + path + '">' : '';
+            return '<li><a href="' + path + '">' + label + '</a>' + image + '</li>';
+        }).join('');
+        return '<article><h3>' + escapeHtml([data.type || 'Note', data.status].filter(Boolean).join(' · ')) + '</h3><p>' +
+            escapeHtml([data.timestamp, data.pageUrl].filter(Boolean).join(' · ')) + '</p><pre>' + escapeHtml(data.text) + '</pre>' +
+            (data.closingNote ? '<p>Closing note · ' + escapeHtml(data.closingNote) + '</p>' : '') +
+            (activity ? '<h4>Recent activity</h4><ul>' + activity + '</ul>' : '') +
+            (evidence ? '<h4>Evidence</h4><ul>' + evidence + '</ul>' : '') + '</article>';
+    }).join('');
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<title>' + escapeHtml(session.name) + '</title><style>body{font:16px system-ui;margin:2rem auto;padding:0 1rem;max-width:72ch}' +
+        'article{border-top:1px solid #999}pre{white-space:pre-wrap;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>' +
+        '<main><h1>' + escapeHtml(session.name) + '</h1><pre>' + escapeHtml(session.charter) + '</pre>' +
+        '<h2>Environment</h2><dl>' + environment + '</dl><h2>Notes</h2>' + articles + '</main></html>';
+}
+
+export async function startObservatronServer({port = 37685, dataDir = join(homedir(), '.observatron-server')} = {}) {
+    await mkdir(dataDir, {recursive: true});
+    const configFile = join(dataDir, 'pairing.json');
+    let stored;
+    try { stored = await readFile(configFile, 'utf8'); }
+    catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+    const config = stored?.trim() ? JSON.parse(stored.trim()) ?? {} : {};
+    if (typeof config !== 'object' || Array.isArray(config)) throw new Error('Pairing configuration must be a JSON object.');
+    if (!uuid.test(config.serverId)) {
+        config.serverId = randomUUID();
+        await writeFile(configFile, JSON.stringify(config), {mode: 0o600});
+    }
+    let pairingKey = typeof config.key === 'string' && pairingKeyPattern.test(config.key) ? config.key : undefined;
+    const dashboardToken = randomBytes(32).toString('hex');
+    const dashboardCookie = 'observatron_dashboard_' + config.serverId + '=' + dashboardToken;
+    let pendingPairingKey;
+
+    function generatePairingKey() {
+        if (pairingKey) return Promise.resolve(pairingKey);
+        if (!pendingPairingKey) {
+            const key = randomBytes(32).toString('hex');
+            const temporary = configFile + '.' + randomUUID() + '.tmp';
+            pendingPairingKey = (async () => {
+                await writeFile(temporary, JSON.stringify({...config, key}), {flag: 'wx', mode: 0o600});
+                await rename(temporary, configFile).catch(async error => {
+                    await rm(temporary, {force: true});
+                    throw error;
+                });
+                pairingKey = key;
+                return key;
+            })().finally(() => { pendingPairingKey = undefined; });
+        }
+        return pendingPairingKey;
+    }
+    const files = join(dataDir, 'evidence');
+    await mkdir(files, {recursive: true});
+    const db = new DatabaseSync(join(dataDir, 'observatron.sqlite'));
+    db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = FULL;
+        CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, data TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS events (
+            rowid INTEGER PRIMARY KEY, session_id TEXT NOT NULL, id TEXT NOT NULL, sequence INTEGER NOT NULL,
+            time REAL NOT NULL, kind TEXT NOT NULL, tab TEXT, url TEXT, search TEXT NOT NULL, data TEXT NOT NULL,
+            UNIQUE(session_id, id)
+        );
+        CREATE INDEX IF NOT EXISTS timeline ON events(session_id, time DESC, rowid DESC);
+        CREATE INDEX IF NOT EXISTS event_types ON events(session_id, kind, time DESC);
+        CREATE TABLE IF NOT EXISTS uploads (
+            session_id TEXT NOT NULL, id TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, complete INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(session_id, id)
+        );
+        CREATE TABLE IF NOT EXISTS parts (
+            session_id TEXT NOT NULL, id TEXT NOT NULL, offset INTEGER NOT NULL, hash TEXT NOT NULL,
+            PRIMARY KEY(session_id, id, offset)
+        );
+    `);
+    const getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
+    const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
+    const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
+    const attachmentLocks = new Map();
+    await Promise.all(db.prepare('SELECT id FROM sessions WHERE deleted = 1').all().map(({id}) =>
+        rm(join(files, id), {recursive: true, force: true}).catch(error => console.warn('Could not remove old evidence:', error.message))));
+
+    function ingest(events) {
+        if (!Array.isArray(events) || !events.length || events.length > 100) fail(400, 'Expected a batch of 1 to 100 events.');
+        events.forEach(validateEvent);
+        const rejected = new Set();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            for (const {sessionId, id, sequence, time, kind, tab, data: payload} of events) {
+                const existing = getSession.get(sessionId);
+                if (existing?.deleted) { rejected.add(sessionId); continue; }
+                const data = existing && kind === 'session' ? {...JSON.parse(existing.data), ...payload} : payload;
+                if (kind === 'session') {
+                    db.prepare(`INSERT INTO sessions (id, sequence, data) VALUES (?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence, data=excluded.data
+                        WHERE excluded.sequence > sessions.sequence`).run(sessionId, sequence, JSON.stringify(data));
+                } else if (!existing) fail(409, 'Sync the session before sending its events.');
+                const url = data.url || data.pageUrl;
+                const search = JSON.stringify(data);
+                db.prepare(`INSERT INTO events (session_id, id, sequence, time, kind, tab, url, search, data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id, id) DO UPDATE SET sequence=excluded.sequence, time=excluded.time, tab=excluded.tab,
+                    url=excluded.url, search=excluded.search, data=excluded.data
+                    WHERE excluded.sequence > events.sequence AND excluded.kind = events.kind`)
+                    .run(sessionId, id, sequence, time, kind, tab ?? null, typeof url === 'string' ? url : null, search, search);
+            }
+            db.exec('COMMIT');
+            return {accepted: events.length, deletedSessions: [...rejected]};
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
+
+    function readSession(id) {
+        const row = getSession.get(id);
+        if (!row) fail(404, 'Session not found.');
+        if (row.deleted) fail(410, 'Session was deleted.');
+        return JSON.parse(row.data);
+    }
+
+    function listEvents(id, params) {
+        const filters = ['session_id = ?'];
+        const values = [id];
+        for (const [name, column] of [['kind', 'kind'], ['tab', 'tab'], ['url', 'url'], ['q', 'search']]) {
+            const value = params.get(name);
+            if (!value) continue;
+            if (name === 'url') {
+                filters.push("(instr(lower(url), lower(?)) > 0 OR instr(lower(json_extract(data, '$.pageUrl')), lower(?)) > 0)");
+                values.push(value, value);
+                continue;
+            }
+            filters.push(name === 'q' ? 'instr(lower(' + column + '), lower(?)) > 0' : column + ' = ?');
+            values.push(value);
+        }
+        for (const [name, condition] of [['from', 'time >= ?'], ['to', 'time <= ?']]) {
+            const value = Number(params.get(name));
+            if (params.has(name) && Number.isFinite(value)) { filters.push(condition); values.push(value); }
+        }
+        const before = params.get('before')?.split(',').map(Number);
+        if (before?.length === 2 && before.every(Number.isFinite)) {
+            filters.push('(time < ? OR (time = ? AND rowid < ?))');
+            values.push(before[0], before[0], before[1]);
+        }
+        const limit = Math.max(1, Math.min(200, Math.floor(Number(params.get('limit'))) || 50));
+        const rows = db.prepare('SELECT * FROM events WHERE ' + filters.join(' AND ') + ' ORDER BY time DESC, rowid DESC LIMIT ?')
+            .all(...values, limit + 1);
+        const more = rows.length > limit;
+        const timeline = rows.slice(0, limit);
+        const last = timeline.at(-1);
+        return {events: timeline.map(publicEvent), next: more ? last.time + ',' + last.rowid : null};
+    }
+
+    function publicEvent(row) {
+        const event = {id: row.id, kind: row.kind, time: row.time, tab: row.tab, data: JSON.parse(row.data)};
+        event.title = titleFor(event);
+        if (event.kind === 'attachment') event.ready = Boolean(getUpload.get(row.session_id, row.id)?.complete);
+        return event;
+    }
+
+    function withSessionFiles(id, action) {
+        const op = (attachmentLocks.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
+        attachmentLocks.set(id, op);
+        return op.finally(() => { if (attachmentLocks.get(id) === op) attachmentLocks.delete(id); });
+    }
+
+    async function upload(request, sessionId, id, part) {
+        const data = await readBytes(request, chunkSize);
+        return withSessionFiles(sessionId, async () => {
+            readSession(sessionId);
+            const asset = getEvent.get(sessionId, id);
+            if (asset?.kind !== 'attachment') fail(404, 'Attachment details have not been synced.');
+            const total = JSON.parse(asset.data).bytes;
+            const offset = part * chunkSize;
+            if (!Number.isSafeInteger(offset) || offset > total || (offset === total && total !== 0) ||
+                data.length !== Math.min(chunkSize, total - offset)) fail(400, 'Invalid attachment chunk.');
+            const hash = createHash('sha256').update(data).digest('hex');
+            const stored = db.prepare('SELECT hash FROM parts WHERE session_id = ? AND id = ? AND offset = ?').get(sessionId, id, offset);
+            if (stored && stored.hash !== hash) fail(409, 'An attachment chunk already contains different data.');
+            const uploadState = getUpload.get(sessionId, id);
+            if (uploadState?.complete) return {complete: true, bytes: uploadState.bytes};
+            const directory = join(files, sessionId);
+            const partial = join(directory, id + '.partial');
+            const final = join(directory, id);
+            const persisted = uploadState?.bytes ?? 0;
+            if (!stored && offset !== persisted) fail(409, 'An earlier attachment chunk is missing.');
+            await mkdir(directory, {recursive: true});
+            if (!stored) {
+                const handle = await open(partial, offset === 0 ? 'w' : 'r+');
+                try {
+                    await handle.write(data, 0, data.length, offset).then(({bytesWritten}) => {
+                        if (bytesWritten !== data.length) throw new Error('Could not write the entire attachment chunk.');
+                    });
+                    await handle.sync();
+                } finally { await handle.close(); }
+                db.exec('BEGIN IMMEDIATE');
+                try {
+                    db.prepare('INSERT INTO parts VALUES (?, ?, ?, ?)').run(sessionId, id, offset, hash);
+                    db.prepare(`INSERT INTO uploads VALUES (?, ?, ?, 0)
+                        ON CONFLICT(session_id, id) DO UPDATE SET bytes=excluded.bytes`).run(sessionId, id, offset + data.length);
+                    db.exec('COMMIT');
+                } catch (error) { db.exec('ROLLBACK'); throw error; }
+            }
+            const bytes = getUpload.get(sessionId, id).bytes;
+            if (bytes === total) {
+                if (!(await stat(final).catch(() => null))) await rename(partial, final);
+                db.prepare('UPDATE uploads SET complete=1 WHERE session_id=? AND id=?').run(sessionId, id);
+            }
+            return {complete: bytes === total, bytes};
+        });
+    }
+
+    const host = () => '127.0.0.1:' + server.address().port;
+    const server = createServer(async (request, response) => {
+        try {
+            if (request.headers.host !== host()) fail(403, 'Use the local server address.');
+            const url = new URL(request.url, 'http://' + host());
+            const method = request.method;
+            const origin = request.headers.origin;
+            const localOrigin = 'http://' + host();
+            const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/.test(origin || '');
+            if (origin && origin !== localOrigin && !extensionOrigin) fail(403, 'Origin is outside Observatron Server.');
+            response.setHeader('Cache-Control', 'no-store');
+            response.setHeader('X-Content-Type-Options', 'nosniff');
+            response.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+            if (extensionOrigin) {
+                response.setHeader('Access-Control-Allow-Origin', origin);
+                response.setHeader('Access-Control-Allow-Headers', 'authorization, content-type');
+                response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+            }
+            if (method === 'OPTIONS') { response.writeHead(204).end(); return; }
+            const pathname = url.pathname;
+            const pagePath = pathname.replace(/\/$/, '');
+            const sessionPage = /^\/session\/([^/]+)$/.exec(pagePath);
+            const dashboardFile = dashboardFiles.get(pathname) ??
+                (pagePath === '/sessions' || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
+            if (method === 'GET' && dashboardFile) {
+                const [file, type] = dashboardFile;
+                const body = await readFile(new URL('./dashboard/' + file, import.meta.url));
+                response.writeHead(200, {'Content-Type': type + '; charset=utf-8'}).end(body);
+                return;
+            }
+            const localDashboard = origin === localOrigin && (!request.headers['sec-fetch-site'] ||
+                request.headers['sec-fetch-site'] === 'same-origin');
+            if (method === 'POST' && ['/api/v1/dashboard', '/api/v1/login'].includes(pathname)) {
+                if (!localDashboard) fail(403, 'Open the local dashboard in your browser.');
+                if (pathname === '/api/v1/login' && (!pairingKey || !identical((await readJson(request, 1024))?.key, pairingKey))) {
+                    fail(401, 'Pairing key is incorrect.');
+                }
+                response.setHeader('Set-Cookie', dashboardCookie + '; HttpOnly; SameSite=Strict; Path=/api/v1');
+                return json(response, {success: true});
+            }
+            const bearer = Boolean(pairingKey && identical(request.headers.authorization, 'Bearer ' + pairingKey));
+            const dashboard = !extensionOrigin && !['cross-site', 'same-site'].includes(request.headers['sec-fetch-site']) &&
+                request.headers.cookie?.split(';').some(value => identical(value.trim(), dashboardCookie));
+            if (method === 'POST' && pathname === '/api/v1/pairing') {
+                if (!localDashboard) fail(403, 'Open the local dashboard to manage pairing.');
+                if (!dashboard) fail(401, 'Open the local dashboard to manage pairing.');
+                const {generate} = await readJson(request, 1024) ?? {};
+                if (!pairingKey && generate !== true) fail(409, 'Generate a pairing key first.');
+                return json(response, {key: generate === true ? await generatePairingKey() : pairingKey});
+            }
+            if (!bearer && !dashboard) fail(401, 'Sign in to Observatron Server.');
+            if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
+            if (method === 'POST' && pathname === '/api/v1/events' && bearer) return json(response, ingest((await readJson(request))?.events));
+            if (method === 'GET' && pathname === '/api/v1/sessions') {
+                const sessions = db.prepare(`SELECT id, data,
+                    (SELECT coalesce(sum(bytes), 0) FROM uploads WHERE session_id = sessions.id) AS attachmentBytes,
+                    (SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) FROM events WHERE session_id = sessions.id) AS eventBytes,
+                    (SELECT count(*) FROM events WHERE session_id = sessions.id AND kind != 'session') AS observations,
+                    (SELECT count(*) FROM events WHERE session_id = sessions.id AND kind = 'note') AS notes,
+                    (SELECT count(*) FROM uploads WHERE session_id = sessions.id AND complete = 1) AS evidence,
+                    (SELECT max(time) FROM events WHERE session_id = sessions.id AND kind != 'session') AS lastActivity
+                    FROM sessions WHERE deleted = 0 ORDER BY json_extract(data, '$.startedAt') DESC`).all()
+                    .map(row => ({...JSON.parse(row.data), id: row.id, bytes: row.attachmentBytes + row.eventBytes,
+                        observations: row.observations, notes: row.notes, evidence: row.evidence, lastActivity: row.lastActivity}));
+                const stats = await Promise.all(['observatron.sqlite', 'observatron.sqlite-wal', 'observatron.sqlite-shm']
+                    .map(name => stat(join(dataDir, name)).catch(() => null)));
+                return json(response, {sessions, pairingReady: Boolean(pairingKey),
+                    capturedBytes: sessions.reduce((sum, session) => sum + session.bytes, 0),
+                    storageBytes: stats.reduce((sum, item) => sum + (item?.size ?? 0), 0) +
+                        db.prepare('SELECT coalesce(sum(bytes), 0) AS bytes FROM uploads').get().bytes});
+            }
+            const [api, version, collection, sessionId, resource, id, extra] = pathname.split('/').slice(1);
+            if (api !== 'api' || version !== 'v1' || collection !== 'sessions' || !uuid.test(sessionId)) fail(404, 'Route not found.');
+            const session = readSession(sessionId);
+            if (resource === 'attachments' && uuid.test(id)) {
+                if (method === 'PUT' && bearer && /^\d+$/.test(extra || '')) return json(response, await upload(request, sessionId, id, Number(extra)));
+                if (method === 'GET' && !extra) {
+                    if (!getUpload.get(sessionId, id)?.complete) fail(404, 'Attachment upload is pending.');
+                    const asset = JSON.parse(getEvent.get(sessionId, id).data);
+                    const types = new Map([['png', 'image/png'], ['jpeg', 'image/jpeg'], ['jpg', 'image/jpeg'], ['webm', 'video/webm']]);
+                    const extension = asset.filename.split('.').at(-1).toLowerCase();
+                    const type = types.get(extension);
+                    const filename = encodeURIComponent(asset.filename.split(/[/\\]/).at(-1));
+                    const range = readRange(request.headers.range, asset.bytes);
+                    if (range === null) {
+                        response.setHeader('Content-Range', 'bytes */' + asset.bytes);
+                        fail(416, 'Requested bytes are outside this attachment.');
+                    }
+                    const headers = {'Content-Type': type ?? 'application/octet-stream', 'Accept-Ranges': 'bytes',
+                        'Content-Length': range ? range.end - range.start + 1 : asset.bytes,
+                        'Content-Disposition': (type ? 'inline' : 'attachment') + "; filename*=UTF-8''" + filename};
+                    if (range) headers['Content-Range'] = 'bytes ' + range.start + '-' + range.end + '/' + asset.bytes;
+                    response.writeHead(range ? 206 : 200, headers);
+                    await pipeline(createReadStream(join(files, sessionId, id), range), response);
+                    return;
+                }
+            }
+            if (!resource && method === 'GET') {
+                const tabs = db.prepare('SELECT DISTINCT tab FROM events WHERE session_id=? AND tab IS NOT NULL ORDER BY tab').all(sessionId);
+                const totals = db.prepare('SELECT kind, count(*) AS total FROM events WHERE session_id=? GROUP BY kind').all(sessionId);
+                return json(response, {...session, pairingReady: Boolean(pairingKey), tabs: tabs.map(row => row.tab),
+                    totals: Object.fromEntries(totals.map(({kind, total}) => [kind, total]))});
+            }
+            if (!resource && method === 'DELETE' && dashboard && localDashboard) {
+                await withSessionFiles(sessionId, async () => {
+                    if (readSession(sessionId).state !== 'finished') fail(409, 'Finish this session before deleting it.');
+                    db.exec('BEGIN IMMEDIATE');
+                    try {
+                        for (const table of ['events', 'uploads', 'parts']) db.prepare('DELETE FROM ' + table + ' WHERE session_id=?').run(sessionId);
+                        db.prepare("UPDATE sessions SET deleted=1, data='{}' WHERE id=?").run(sessionId);
+                        db.exec('COMMIT');
+                    } catch (error) { db.exec('ROLLBACK'); throw error; }
+                    await rm(join(files, sessionId), {recursive: true, force: true});
+                });
+                return json(response, {deleted: true});
+            }
+            if (method === 'GET' && ['timeline', 'traffic', 'notes'].includes(resource)) {
+                if (resource !== 'timeline') url.searchParams.set('kind', resource === 'traffic' ? 'request' : 'note');
+                return json(response, listEvents(sessionId, url.searchParams));
+            }
+            if (method === 'POST' && resource === 'export' && dashboard && localDashboard) {
+                const info = await readJson(request);
+                if (!['html', 'md'].includes(info?.format) || !Array.isArray(info?.notes) ||
+                    !info.notes.every(note => typeof note === 'string') ||
+                    (info.excluded !== undefined && (!Array.isArray(info.excluded) ||
+                        !info.excluded.every(note => typeof note === 'string')))) fail(400, 'Choose a format and notes.');
+                const selection = new Set(info.notes);
+                const excluded = new Set(info.excluded);
+                const notes = db.prepare("SELECT * FROM events WHERE session_id=? AND kind='note' ORDER BY time").all(sessionId)
+                    .filter(row => info.all === true ? !excluded.has(row.id) : selection.has(row.id)).map(publicEvent);
+                const names = new Set(notes.flatMap(({data}) => noteAttachments(data)));
+                const attachments = db.prepare("SELECT * FROM events WHERE session_id=? AND kind='attachment'").all(sessionId)
+                    .map(publicEvent).filter(event => event.ready && names.has(event.data.filename));
+                const archive = archiver('zip');
+                const evidencePath = item => 'evidence/' + item.id + '-' + item.data.filename.split(/[/\\]/).at(-1).replace(/[^\w.-]/g, '_');
+                const links = new Map(attachments.map(item => [item.data.filename, evidencePath(item)]));
+                const content = info.format === 'html' ? reportHtml(session, notes, links) : reportText(session, notes, links);
+                response.writeHead(200, {'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="observatron-report.zip"'});
+                const transfer = pipeline(archive, response);
+                archive.append(Readable.from([content]), {name: 'report.' + info.format});
+                for (const item of attachments) archive.file(join(files, sessionId, item.id), {name: evidencePath(item)});
+                await Promise.all([archive.finalize(), transfer]);
+                return;
+            }
+            fail(404, 'Route not found.');
+        } catch (error) {
+            if (response.headersSent) { response.destroy(error); return; }
+            if (!error.status) console.error(error);
+            json(response, {error: error.status ? error.message : 'Observatron Server could not complete the request.'}, error.status || 500);
+        }
+    });
+    await new Promise((success, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', success);
+    });
+    return {url: 'http://' + host(), get key() { return pairingKey; }, close: () => new Promise((success, reject) =>
+        server.close(error => { db.close(); if (error) reject(error); else success(); }))};
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+    const {parseArgs} = await import('node:util');
+    const {values} = parseArgs({options: {port: {type: 'string'}, 'data-dir': {type: 'string'}}});
+    const port = values.port === undefined ? undefined : Number(values.port);
+    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Enter a valid TCP port.');
+    const running = await startObservatronServer({port, dataDir: values['data-dir']});
+    console.log('Observatron Server ' + running.url);
+    console.log('Open the dashboard to manage extension pairing.');
+}

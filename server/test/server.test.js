@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { inflateRawSync } from 'node:zlib';
+import { startObservatronServer } from '../server.js';
+
+function archiveText(zip, filename) {
+    const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const directory = zip.readUInt32LE(end + 16);
+    const entries = zip.readUInt16LE(end + 10);
+    let offset = directory;
+    for (let i = 0; i < entries; i++) {
+        const nameLength = zip.readUInt16LE(offset + 28);
+        const name = zip.toString('utf8', offset + 46, offset + 46 + nameLength);
+        if (name === filename) {
+            const local = zip.readUInt32LE(offset + 42);
+            const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+            const content = zip.subarray(start, start + zip.readUInt32LE(offset + 20));
+            return (zip.readUInt16LE(offset + 10) === 8 ? inflateRawSync(content) : content).toString('utf8');
+        }
+        offset += 46 + nameLength + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+    }
+    assert.fail('Missing archive entry ' + filename);
+}
+
+test('pairs, stores a session, resumes evidence, exports selected notes and deletes the archive', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-server-test-'));
+    let server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+
+    const request = (path, options) => fetch(server.url + '/api/v1/' + path, options);
+    const headers = () => ({Authorization: 'Bearer ' + server.key});
+    const read = async path => {
+        const response = await request(path, {headers: headers()});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const send = async events => {
+        const response = await request('events', {method: 'POST',
+            headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({events})});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    async function dashboardHeaders() {
+        const login = await request('dashboard', {method: 'POST', headers: {Origin: server.url}});
+        assert.equal(login.status, 200);
+        return {Origin: server.url, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    }
+
+    assert.equal((await request('sessions')).status, 401);
+    assert.equal((await request('status', {headers: {...headers(), Origin: 'https://outside.example'}})).status, 403);
+    assert.equal((await request('dashboard', {method: 'POST', headers: {Origin: server.url, 'Sec-Fetch-Site': 'cross-site'}})).status, 403);
+    assert.equal((await request('dashboard', {method: 'POST'})).status, 403);
+    assert.equal((await request('status', {headers: headers()})).status, 401);
+    assert.equal(server.key, undefined);
+    const initialDashboard = await dashboardHeaders();
+    const overview = await (await request('sessions', {headers: initialDashboard})).json();
+    assert.deepEqual(overview.sessions, []);
+    assert.equal(overview.capturedBytes, 0);
+    assert.equal(overview.pairingReady, false);
+    const pair = (generate, requestHeaders = initialDashboard) => request('pairing', {method: 'POST',
+        headers: requestHeaders, body: JSON.stringify({generate})});
+    assert.equal((await pair(true, {Origin: server.url})).status, 401);
+    assert.equal((await pair(true, {Origin: 'chrome-extension://' + 'a'.repeat(32), Cookie: initialDashboard.Cookie})).status, 403);
+    assert.equal((await pair(false)).status, 409);
+    const [key, duplicate] = await Promise.all([pair(true), pair(true)]).then(responses => Promise.all(responses.map(response => response.json())));
+    assert.match(key.key, /^[a-f\d]{64}$/);
+    assert.equal(duplicate.key, key.key);
+    const registration = await read('status');
+    const sessionId = randomUUID();
+    const fileId = randomUUID();
+    const screenshotId = randomUUID();
+    const route = 'sessions/' + sessionId;
+    for (const page of ['/', '/sessions', '/session/' + sessionId]) {
+        const response = await fetch(server.url + page);
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get('content-type'), /^text\/html/);
+        assert.match(await response.text(), /id="session-list-title"/);
+    }
+    const webpage = 'https://fixture.example/page';
+    const filename = 'recording.webm';
+    const length = registration.chunkSize + 512;
+    const bytes = Buffer.alloc(length, 17);
+    const when = Date.now();
+    const event = (sequence, kind, id, data, tab) => ({sessionId, id, kind, sequence, time: when, data, tab});
+    const session = {name: 'Checkout', charter: 'Try retries', state: 'recording', startedAt: new Date(when).toISOString()};
+    const drag = {kind: 'drag', time: when, source: 'user', pageUrl: webpage, selectors: ['#source'],
+        drag: {start: {x: 40, y: 80}, end: {x: 140, y: 80}, targetSelectors: ['#target']}};
+    const note = {type: 'Bug', text: 'First note', pageUrl: webpage, recordings: [filename], screenshots: ['region.png'],
+        recentActivity: {events: [drag]}};
+    const first = [
+        event(1, 'session', sessionId, session),
+        event(2, 'action', 'a', {kind: 'click', pageUrl: webpage}, 'Tab 1'),
+        event(3, 'action', 'b', {kind: 'click', pageUrl: webpage}, 'Tab 2'),
+        event(4, 'note', 'note-a', note, 'Tab 1'),
+        event(5, 'note', 'note-b', {text: 'Second note'}, 'Tab 2'),
+        event(6, 'attachment', fileId, {filename, bytes: length}, 'Tab 1'),
+        event(7, 'attachment', screenshotId, {filename: 'region.png', bytes: 4}, 'Tab 1'),
+        event(8, 'request', 'request-1', {url: 'https://cdn.example/script', pageUrl: webpage, method: 'GET', status: 200}, 'Tab 1')
+    ];
+    assert.equal((await send(first)).accepted, 8);
+    const populated = await read('sessions');
+    assert.equal(populated.pairingReady, true);
+    assert.equal(populated.sessions[0].observations, 7);
+    assert.equal(populated.sessions[0].notes, 2);
+    assert.ok(populated.capturedBytes > 0);
+    await send([event(9, 'note', 'note-a', {...note, text: 'Edited first note'}, 'Tab 1')]);
+    await send(first);
+    assert.deepEqual((await read(route + '/notes?q=Edited')).events.map(item => item.title), ['Edited first note']);
+    const latest = await read(route + '/timeline?kind=action&limit=1');
+    assert.deepEqual(latest.events.map(item => item.tab), ['Tab 2']);
+    const older = await read(route + '/timeline?kind=action&limit=1&before=' + latest.next);
+    assert.deepEqual(older.events.map(item => item.tab), ['Tab 1']);
+    assert.equal((await read(route + '/traffic?tab=Tab%202')).events.length, 0);
+    assert.equal((await read(route + '/traffic?url=cdn.example')).events.length, 1);
+    assert.equal((await read(route + '/traffic?url=fixture.example')).events.length, 1);
+    assert.equal((await request(route, {method: 'DELETE', headers: await dashboardHeaders()})).status, 409);
+
+    const upload = (id, part, body) => request(route + '/attachments/' + id + '/' + part, {method: 'PUT', headers: headers(), body});
+    assert.equal((await upload(fileId, 1, bytes.subarray(registration.chunkSize))).status, 409);
+    const initial = await upload(fileId, 0, bytes.subarray(0, registration.chunkSize));
+    assert.deepEqual(await initial.json(), {complete: false, bytes: registration.chunkSize});
+    const serverKey = server.key;
+    await server.close();
+    server = await startObservatronServer({port: 0, dataDir: directory});
+    assert.equal(server.key, serverKey);
+    assert.equal((await read('status')).serverId, registration.serverId);
+    assert.deepEqual(await (await upload(fileId, 0, bytes.subarray(0, registration.chunkSize))).json(),
+        {complete: false, bytes: registration.chunkSize});
+    assert.deepEqual(await (await upload(fileId, 1, bytes.subarray(registration.chunkSize))).json(),
+        {complete: true, bytes: length});
+    assert.equal((await upload(screenshotId, 0, Buffer.from('test'))).status, 200);
+    assert.equal((await read('sessions')).sessions[0].evidence, 2);
+    const asset = await request(route + '/attachments/' + fileId, {headers: headers()});
+    assert.equal(asset.headers.get('content-type'), 'video/webm');
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), bytes);
+    const lastBytes = await request(route + '/attachments/' + fileId, {headers: {...headers(), Range: 'bytes=-12'}});
+    assert.equal(lastBytes.status, 206);
+    assert.deepEqual(Buffer.from(await lastBytes.arrayBuffer()), bytes.subarray(-12));
+
+    const exportHeaders = await dashboardHeaders();
+    for (const format of ['html', 'md']) {
+        const output = await request(route + '/export', {method: 'POST', headers: exportHeaders,
+            body: JSON.stringify({format, all: true, excluded: ['note-b'], notes: []})});
+        assert.equal(output.status, 200);
+        assert.equal(output.headers.get('content-type'), 'application/zip');
+        const archive = Buffer.from(await output.arrayBuffer());
+        const document = archiveText(archive, 'report.' + format);
+        assert.ok(document.includes('Edited first note'));
+        assert.ok(!document.includes('Second note'));
+        assert.ok(document.includes('region.png'));
+        assert.ok(document.includes('From #source 40, 80 px'));
+        assert.ok(document.includes('To #target 140, 80 px'));
+        assert.ok(archive.includes('evidence/' + fileId + '-' + filename));
+        assert.ok(archive.includes('evidence/' + screenshotId + '-region.png'));
+    }
+    await send([event(10, 'session', sessionId, {...session, state: 'finished'})]);
+    assert.equal((await request(route, {method: 'DELETE', headers: exportHeaders})).status, 200);
+    assert.deepEqual((await send(first)).deletedSessions, [sessionId]);
+    assert.equal((await request(route, {headers: headers()})).status, 410);
+    assert.equal((await read('sessions')).sessions.length, 0);
+});
+
+test('opens an existing keyless pairing file and keeps its server identity', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-keyless-test-'));
+    const id = randomUUID();
+    await writeFile(join(directory, 'pairing.json'), JSON.stringify({serverId: id, key: ''}));
+    const server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const start = await fetch(server.url + '/api/v1/dashboard', {method: 'POST', headers: {Origin: server.url}});
+    assert.equal(start.status, 200);
+    const pairing = await fetch(server.url + '/api/v1/pairing', {method: 'POST',
+        headers: {Origin: server.url, Cookie: start.headers.get('set-cookie').split(';')[0]}, body: JSON.stringify({generate: true})});
+    assert.equal(pairing.status, 200);
+    const {key} = await pairing.json();
+    const status = await fetch(server.url + '/api/v1/status', {headers: {Authorization: 'Bearer ' + key}});
+    assert.equal((await status.json()).serverId, id);
+});

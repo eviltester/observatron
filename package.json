@@ -1,9 +1,11 @@
 {
   "name": "observatron",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "A Chrome browser extension for exploratory testing observation",
   "main": "index.js",
   "scripts": {
+    "server": "node server/server.js",
+    "test:server": "node --test server/test/server.test.js",
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",

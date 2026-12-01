@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Observatron Server</title>
+    <link rel="stylesheet" href="/dashboard.css">
+    <script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+    <header class="masthead">
+        <h1>Observatron Server</h1>
+        <nav class="site-nav" aria-label="Dashboard pages">
+            <a id="nav-home" href="/">Dashboard</a>
+            <a id="nav-sessions" href="/sessions">Sessions</a>
+        </nav>
+        <div class="header-actions">
+            <button id="refresh" type="button">Refresh</button>
+            <button id="pairing" data-pairing type="button" disabled>Extension pairing</button>
+        </div>
+    </header>
+    <main>
+        <dialog id="pairing-dialog" aria-labelledby="pairing-title">
+            <form method="dialog" class="dialog-heading">
+                <h2 id="pairing-title">Pair the extension</h2>
+                <button type="submit" aria-label="Close pairing">×</button>
+            </form>
+            <p>In Observatron, open <strong>Options → Local Server</strong>. Enter this server address and pairing key, then select <strong>Pair server</strong>.</p>
+            <p><code id="pairing-address"></code></p>
+            <button id="show-key" type="button">Generate pairing key</button>
+            <div id="pairing-result" hidden>
+                <label for="pairing-key">Pairing key</label>
+                <div class="key-row">
+                    <input id="pairing-key" type="text" readonly autocomplete="off" spellcheck="false">
+                    <button id="copy-key" type="button">Copy key</button>
+                </div>
+            </div>
+            <p id="pairing-status" role="status" hidden></p>
+        </dialog>
+        <p id="error" role="status" hidden></p>
+        <section class="overview" aria-labelledby="overview-title" hidden>
+            <div class="overview-heading">
+                <h2 id="overview-title">Session overview</h2>
+                <p id="storage"></p>
+            </div>
+            <dl class="overview-stats">
+                <div><dt>Synced sessions</dt><dd id="total-sessions">0</dd></div>
+                <div><dt>Captured entries</dt><dd id="total-observations">0</dd></div>
+                <div><dt>Notes</dt><dd id="total-notes">0</dd></div>
+                <div><dt>Evidence files</dt><dd id="total-evidence">0</dd></div>
+            </dl>
+        </section>
+        <section id="session-list" class="archive" aria-labelledby="session-list-title" hidden>
+            <div class="overview-heading">
+                <h2 id="session-list-title">Recent sessions</h2>
+                <a id="all-sessions" href="/sessions">View all sessions</a>
+            </div>
+            <ul id="sessions"></ul>
+        </section>
+        <div class="session-page">
+            <section id="detail" hidden>
+                <div class="session-header">
+                    <div><h2 id="session-title"></h2><p id="session-meta"></p></div>
+                    <button class="danger" id="delete" type="button" hidden>Delete session</button>
+                </div>
+                <p id="charter" hidden></p>
+                <p id="session-message" hidden></p>
+                <dl id="session-totals" aria-label="Session totals"></dl>
+                <nav aria-label="Session views">
+                    <button type="button" data-view="timeline" aria-pressed="true">Timeline</button>
+                    <button type="button" data-view="traffic" aria-pressed="false">Traffic</button>
+                    <button type="button" data-view="notes" aria-pressed="false">Notes &amp; Report</button>
+                </nav>
+                <form id="filters">
+                    <label>Search<input id="q" type="search" placeholder="Find in captured data"></label>
+                    <label>Page or request URL<input id="url" type="search"></label>
+                    <label>Tab<select id="tab"><option value="">All tabs</option></select></label>
+                    <label id="kind-filter">Event type<select id="kind">
+                        <option value="">All events</option><option value="action">User actions</option>
+                        <option value="page">Page events</option><option value="request">HTTP requests</option>
+                        <option value="console">Console</option><option value="review">Reviews</option>
+                        <option value="finding">Monitor findings</option><option value="note">Notes</option>
+                        <option value="attachment">Evidence</option><option value="capture-gap">Recording gaps</option>
+                        <option value="session">Session changes</option>
+                    </select></label>
+                    <label>From<input id="from" type="datetime-local"></label>
+                    <label>To<input id="to" type="datetime-local"></label>
+                    <button type="submit">Apply filters</button>
+                </form>
+                <div id="report-tools" hidden>
+                    <label><input id="select-notes" type="checkbox" checked> Include all session notes</label>
+                    <div><button type="button" data-export="md">Export Markdown ZIP</button>
+                    <button type="button" data-export="html">Export HTML ZIP</button></div>
+                </div>
+                <div class="events-layout">
+                    <div>
+                        <p id="empty" hidden></p>
+                        <ul id="events"></ul>
+                        <button id="more" type="button" hidden>Load older events</button>
+                    </div>
+                    <article id="event-detail" class="event-detail" aria-label="Event details" hidden></article>
+                </div>
+            </section>
+            <section id="initial" class="initial" hidden>
+                <h2>No sessions have synced yet</h2>
+                <p id="setup-first"></p>
+                <ol>
+                    <li>Pair the extension in <strong>Options → Local Server</strong>.</li>
+                    <li>Choose <strong>Start session syncing</strong> when prompted, or create a <strong>New Session</strong> with sync enabled.</li>
+                    <li>Use a page on an observed domain. Actions, notes, and evidence will appear here as they sync.</li>
+                </ol>
+                <button data-pairing type="button">Set up extension pairing</button>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

@@ -18,6 +18,44 @@ function buildOptionsUI(containerId) {
     h1.textContent = 'Observatron Options';
     container.appendChild(h1);
 
+    const localServer = addOptionsGroup(container, 'Local Server', `
+        <p>Open the sync dashboard to get a pairing key from Observatron Server.</p>
+        <form class="local-server-form">
+            <label for="local-server-address">Server address</label>
+            <input id="local-server-address" type="url" value="http://127.0.0.1:37685" required>
+            <label for="local-server-key">Pairing key</label>
+            <input id="local-server-key" type="password" autocomplete="off" required>
+            <div class="control-row">
+                <button type="submit">Pair server</button>
+                <button type="button" data-open-dashboard>Open Sync Dashboard</button>
+            </div>
+        </form>
+        <p data-pair-error role="alert" hidden></p>
+        <fieldset class="session-sync-controls" data-session-sync-controls>
+            <legend>Session syncing</legend>
+            <p data-sync-status role="status"></p>
+            <label data-sync-bodies hidden><input type="checkbox" checked> Capture HTTP text bodies</label>
+            <div class="control-row">
+                <button type="button" data-sync-control="start" disabled>Start session syncing</button>
+                <button type="button" data-sync-control="pause" title="Pause automatic capture. Saved notes and pending uploads can still sync." disabled>Pause session syncing</button>
+                <button type="button" data-sync-control="finish" disabled>Finish session syncing</button>
+                <button type="button" data-sync-control="retry" disabled>Retry sync</button>
+            </div>
+            <p data-sync-error role="alert" hidden></p>
+        </fieldset>
+        <dialog id="pair-session-prompt" aria-labelledby="pair-session-title" aria-describedby="pair-session-summary">
+            <h2 id="pair-session-title">Start syncing the current session?</h2>
+            <p id="pair-session-summary"></p>
+            <label data-prompt-bodies><input type="checkbox" checked> Capture HTTP text bodies</label>
+            <p data-prompt-error role="alert" hidden></p>
+            <form method="dialog" class="control-row">
+                <button type="submit" autofocus>Not now</button>
+                <button type="button" data-confirm-sync>Start session syncing</button>
+            </form>
+        </dialog>
+    `);
+    configureLocalServerUi(localServer);
+
     const saveOnLeave = container.hasAttribute('data-save-on-leave');
     const statusDiv = document.createElement('div');
     statusDiv.id = 'status';

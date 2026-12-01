@@ -52,7 +52,8 @@ function recentActivityLines(activity) {
         return [[new Date(event.time).toISOString(), recentActivitySources[event.source],
             event.source === 'user' ? pageActionLabels[event.kind] : event.label,
             event.pageUrl && `Page ${event.pageUrl}`, event.frameUrl && `Frame ${event.frameUrl}`,
-            Array.isArray(event.selectors) && event.selectors.length && `Locator ${event.selectors.join(' → ')}`,
+            !event.drag && Array.isArray(event.selectors) && event.selectors.length && `Locator ${event.selectors.join(' → ')}`,
+            ...actionDragDetails(event).map(([label, value]) => value && `${label} ${value}`),
             Number.isFinite(event.x) && `Scroll ${event.x}, ${event.y} px`,
             Number.isFinite(event.width) && `Viewport ${event.width} × ${event.height} px`,
             event.resourceUrl && `Resource ${event.resourceUrl}`, event.detail].filter(Boolean).join(' · ')];

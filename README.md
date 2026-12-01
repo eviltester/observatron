@@ -137,6 +137,24 @@ Click **Authorize Screenshot Folder** in **Report** and select the main Observat
 
 **Export Markdown** and **Export HTML** download the report to the session folder and show screenshots inline. Recordings are linked. Keep the report and evidence in the same folder structure when sharing them.
 
+## Local Server and Dashboard
+
+1. In the Observatron repository, run `npm install`, then `npm run server` with Node.js 24 or newer.
+2. Open the local dashboard at `http://127.0.0.1:37685` or select **Open Sync Dashboard** in Observatron, Report, or **Options → Local Server**. Under **Extension pairing**, generate a pairing key or show the existing one, then select **Copy key**.
+3. In **Options → Local Server**, enter the server address and paste the key, then select **Pair server**.
+4. When prompted, choose **Start session syncing** to send saved notes and capture new activity for your current session. Choose **Not now** to stay paired and start syncing later from Options or Observatron. You can also create a **New Session** with **Sync to server** checked. **Capture HTTP text bodies** is selected by default. Evidence captured before sync started is in your local Downloads.
+5. The dashboard home page shows totals and five recent sessions. Select **View all sessions** to open the archive at `/sessions`. Each entry links to its own `/session/<id>` page with **Timeline**, **Traffic**, and **Notes & Report**.
+
+The timeline brings together browser actions, navigation, console messages, reviews, monitor findings, notes, and evidence. Filter by event type, tab, URL, text, or time. Traffic shows requests, redirects, failures, headers, timings, and any captured bodies. Review notes alongside their evidence and nearby events from the same tab. Select the notes for a report, then download a ZIP with a Markdown or HTML report and its evidence. Use Observatron to edit notes.
+
+Recording uses **Observation scope**. It includes third-party requests made by tabs in scope, and keeps traffic from different tabs separate even if their page URLs match. It records what Chrome exposes while capture is attached. If Chrome ends capture on a tab, the timeline shows a gap. Pause and resume the recording to retry the connection to that tab.
+
+Text bodies are capped at 128 KiB each after redaction. Observatron masks common credential fields in URLs, headers and captured text. Binary bodies and response bodies beyond Chrome's capture buffer are omitted. Check screenshots, recordings, saved pages and free-text notes for sensitive test data before sharing a report.
+
+In **Options → Local Server** or **Observatron**, use **Pause session syncing** to suspend automatic capture, **Start session syncing** to resume, and **Finish session syncing** to end capture for the session. Starting another session also finishes the previous capture. Saved notes and pending uploads can still sync while automatic capture is paused. The extension keeps local notes and downloads while syncing. Outgoing data is queued in Chrome if the server goes offline and retried automatically. If the queue reaches 512 MiB, capture pauses. Use **Retry sync** to send pending data and resume after space is available.
+
+The server listens only on `127.0.0.1` and keeps sessions in `.observatron-server` in your home directory. Finished sessions remain available until you delete them from the dashboard. To change the location or port, use `npm run server -- --data-dir <folder> --port <port>`.
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.
@@ -323,7 +341,7 @@ Copyright 2019-2025 Compendium Developments Ltd, Alan Richardson
 
 ## Actions History
 
-Open **Actions History** to see recent clicks, double-clicks, input changes, scrolls, and resizes across observed tabs. Entries show the time, page URL, and CSS locator when an element is involved. Each action also records the originating tab ID, so separate tabs on the same URL can be distinguished. Actions inside a frame also show its URL. Rapid input, scroll, and resize events are grouped, and input entries identify the field. Use **Older** and **Newer** to browse the timeline.
+Open **Actions History** to see recent clicks, double-clicks, drags, input changes, scrolls, and resizes across observed tabs. Entries show the time, page URL, and CSS locator when an element is involved. Each action also records the originating tab ID, so separate tabs on the same URL can be distinguished. Actions inside a frame also show its URL. A drag is recorded as a single entry with start and end coordinates and the available source and destination locators. Rapid input, scroll, and resize events are grouped, and input entries identify the field. Use **Older** and **Newer** to browse the timeline.
 
 The history runs on observed domains independently of file logging and keeps recent actions in memory across tabs, including after a tab closes. It automatically drops the oldest actions as Chrome session storage fills, leaving 10% of the quota available for monitors and reports. **Options → Actions History** shows current storage use and estimates how many more actions fit, based on the average size of the recorded actions. Leave **Maximum actions across tabs** blank for automatic capacity, set a lower limit, or enter zero to turn off and clear the history. Reloading the extension or restarting Chrome also clears the history.
 
@@ -410,6 +428,10 @@ show notes in side-bar
 
 # Versions
 
+- 1.0.8
+   - Added a [local server and dashboard](#local-server-and-dashboard) with a filterable session timeline for browser actions, HTTP traffic, console messages, reviews, notes, and evidence.
+   - Added per-session sync with automatic retry when the server reconnects. Text HTTP bodies are captured by default with common credentials redacted. Body capture can be turned off per session.
+   - Review notes with screenshots, WebM recordings, and MHTML snapshots. Export selected notes and their evidence as a Markdown or HTML ZIP.
 - 1.0.7
    - Added **Actions History** across observed tabs. Clicks, double-clicks, input changes, scrolls, and resizes record the time, tab ID, page URL, and element locator when available. Options shows Chrome session storage usage and estimated capacity. History normally adjusts to available storage, with an optional lower cap.
    - Added **Add recent activity** to the note editor, with editable defaults of **50 events** or **3 minutes**. Select user actions, traffic matches, network errors and slow requests, or console messages. The snapshot follows the note into reports and exports.

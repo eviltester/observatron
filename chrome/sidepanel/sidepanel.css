@@ -170,6 +170,12 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 #session-state { color: var(--muted); overflow-wrap: anywhere; }
 #session-state[data-active] { color: var(--accent); }
 .session-folder { margin-block: 3px 5px; color: var(--muted); }
+.local-server-form { display: grid; gap: 5px; }
+.session-sync-controls { margin-block: 6px; }
+.session-sync-controls > .control-row { margin-block-start: 4px; }
+.session-sync-controls [data-sync-status] { color: var(--muted); }
+.session-sync-controls [data-sync-active] { color: var(--accent); font-weight: 600; }
+#new-session-sync { margin: 8px 0; border: 1px solid var(--line); }
 #sessionPath, #sessionPreview { overflow-wrap: anywhere; }
 #sessionCharterText { white-space: pre-wrap; }
 #sessionEdit { margin-top: 5px; padding: 6px 8px; border-inline-start: 1px solid var(--line); }
@@ -311,7 +317,7 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 #note-region-attachments { padding-inline-start: 0; list-style: none; }
 #note-region-attachments li { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-block: 4px; }
 #note-region-attachments img { max-inline-size: 110px; max-block-size: 68px; border: 1px solid var(--line); }
-#monitor-note-dialog {
+#monitor-note-dialog, #pair-session-prompt {
     width: min(395px, calc(100% - 24px));
     max-block-size: calc(100% - 24px);
     border: 1px solid var(--control);
@@ -320,7 +326,7 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
     background: var(--page);
     color: var(--text);
 }
-#monitor-note-dialog::backdrop { background: light-dark(#25272855, #121212aa); }
+#monitor-note-dialog::backdrop, #pair-session-prompt::backdrop { background: light-dark(#25272855, #121212aa); }
 #monitor-note-dialog #note-editor { margin: 0; padding: 0; border: 0; }
 #notes-panel > .session-section, .section-content > #element-note-actions {
     padding-block-end: 9px;
