@@ -319,6 +319,25 @@ it('adapts automatic retention to shared session storage pressure and resumes af
   expect((await resumed.context.readActionsHistory(0)).entries[0].time).toBe(70)
 })
 
+it('keeps notes in the collection when event-file downloads are disabled', async () => {
+  const sessionId = 'current-session'
+  const storage = {observatron_sessions: [{id: sessionId, serverSync: {sessionId, saveEventFiles: false}}]}
+  const {chrome, context} = startWorker(storage)
+  const sessionEdit = vi.fn()
+  context.observatronSync = {sessionEdit, restore: vi.fn(), tab: vi.fn()}
+  await runInContext('optionsReady', context)
+
+  await runInContext('saveNoteFromMessage("A server-only note")', context)
+  runInContext('downloadAsLog("navigation", {url: "https://example.com/"})', context)
+  expect(chrome.downloads.download).not.toHaveBeenCalled()
+  expect(storage.observatron_notes).toMatchObject([{text: 'A server-only note', sessionId}])
+
+  await runInContext('setSessionEventFiles({sessionId: "current-session", saveEventFiles: true})', context)
+  expect(sessionEdit).toHaveBeenCalledWith(expect.objectContaining({serverSync: {sessionId, saveEventFiles: true}}))
+  runInContext('downloadAsLog("navigation", {url: "https://example.com/"})', context)
+  expect(chrome.downloads.download).toHaveBeenCalledWith(expect.objectContaining({filename: expect.stringMatching(/navigation\.json$/)}), expect.any(Function))
+})
+
 it('keeps each charter with its session and tags notes with the current session after restart', async () => {
   const storage = {observatron: {engaged: false}, observatron_notes: []}
   const first = startWorker(storage)

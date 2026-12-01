@@ -84,7 +84,7 @@ Or use the Observatron panel in the dev tools.
 When faced with the dialog:
 
 > Add Note to log 
-> (? question, ! bug, - todo, @customtype)
+> (? question, ! bug, - todo, * checkpoint, @customtype)
 
 You can type in text and it will be logged to a json file in your download folder.
 
@@ -151,7 +151,9 @@ Recording uses **Observation scope**. It includes third-party requests made by t
 
 Text bodies are capped at 128 KiB each after redaction. Observatron masks common credential fields in URLs, headers and captured text. Binary bodies and response bodies beyond Chrome's capture buffer are omitted. Check screenshots, recordings, saved pages and free-text notes for sensitive test data before sharing a report.
 
-In **Options → Local Server** or **Observatron**, use **Pause session syncing** to suspend automatic capture, **Start session syncing** to resume, and **Finish session syncing** to end capture for the session. Starting another session also finishes the previous capture. Saved notes and pending uploads can still sync while automatic capture is paused. The extension keeps local notes and downloads while syncing. Outgoing data is queued in Chrome if the server goes offline and retried automatically. If the queue reaches 512 MiB, capture pauses. Use **Retry sync** to send pending data and resume after space is available.
+In **Options → Local Server** or **Observatron**, use **Pause session syncing** to suspend automatic capture, **Start session syncing** to resume, and **Finish session syncing** to end capture for the session. Starting another session also finishes the previous capture. Saved notes and pending uploads can still sync while automatic capture is paused. Outgoing data is queued in Chrome if the server goes offline and retried automatically. If the queue reaches 512 MiB, capture pauses. Use **Retry sync** to send pending data and resume after space is available.
+
+Select **Also save event files** in **Session syncing** to write event logs and automatic evidence to the local session folder as well as syncing them. New synced sessions leave it unchecked by default. Existing sessions keep their previous local saving behaviour until you change it. Notes remain available in the extension, and files you explicitly capture or export still download. When sync is paused with local saving off, automatic capture resumes when you restart syncing.
 
 The server listens only on `127.0.0.1` and keeps sessions in `.observatron-server` in your home directory. Finished sessions remain available until you delete them from the dashboard. To change the location or port, use `npm run server -- --data-dir <folder> --port <port>`.
 
@@ -163,7 +165,31 @@ Each session page shows **Sync health** with the last successful upload, the ext
 
 Open a session’s **Triage** view to see open bugs and grouped HTTP failures, console errors and warnings, review findings, and monitor findings. Filter the groups by category or text, then expand a group for links to the individual timeline entries.
 
+Save a note such as `* before checkout` to mark a checkpoint. In the synced session, open **Checkpoints**, select the note, and choose **Show activity since this note**. The timeline starts just after the checkpoint and shows activity from its original tab when available. Choose **Show full timeline** to return to the session timeline.
+
+Open **Saved Queries** on a session to name and save filters for reuse. For example, save **Checkout server errors** with a URL containing `/checkout` and HTTP status `5xx`. Choose **Whole session** or **Between checkpoints**, then select **Run query**. A range shows activity strictly between the checkpoints. When both checkpoints belong to the same tab, the query uses that tab. Otherwise it searches across tabs. Saved queries are shared across sessions on the local server.
+
 Use **Search** to find text across captured events, including request URLs, retained HTTP bodies, console messages, and notes. Filter by session or event type and open the matching timeline entry. Use **Compare** to select a baseline and candidate session and see new, recurring, or resolved findings alongside capture counts. Resolved means a finding appeared in the baseline and was absent from the candidate’s capture. Restore a session from its ZIP to search or compare its archived data.
+
+### Read-only MCP
+
+Select **Read-only MCP → Show read-only key** in the dashboard. Add the displayed URL to an MCP client that supports Streamable HTTP. The default URL is `http://127.0.0.1:37685/mcp`. Configure the `Authorization` header as `Bearer <read-only key>`. The server issues a separate key for MCP and accepts connections on localhost.
+
+Clients can list sessions, read charters and timelines, search captured events, inspect an event, list checkpoints, compare sessions, and run existing saved queries across a whole session or between two checkpoints. `get_event` can include captured HTTP text bodies when requested. A completed attachment can be downloaded using the returned URL and the same bearer key. The endpoint gives the client read access to synced and restored session data, so share the key with clients you trust.
+
+### Capture traffic with mitmproxy
+
+Install [mitmproxy](https://docs.mitmproxy.org/stable/overview/installation/) on the machine running Observatron Server. If `mitmdump` is outside the server's PATH, start the server with `npm run server -- --mitmdump <path-to-mitmdump>`. For HTTPS capture, set up trust for the mitmproxy certificate in Chrome. [mitmproxy certificates](https://docs.mitmproxy.org/stable/concepts/certificates/)
+
+Chrome grants proxy access when you install or update Observatron. In **Options → Local Server → Traffic source**, turn on **Use mitmproxy for traffic**, choose a mode, and select **Apply traffic settings**. Use a separate Chrome profile for testing if you want to keep everyday tabs and web apps out of the capture. Chrome’s usual loopback bypass keeps the sync dashboard and other localhost connections direct.
+
+- **Import after capture** stages redacted request entries on the server. Staged entries appear in the session when capture stops, including when you pause or finish syncing.
+- **Collect traffic live** adds each completed or failed request to the session as it is captured.
+- **Also send traffic from Observatron** includes both sources. Use **Source** in the dashboard’s **Traffic** view to review them separately. With this option off, raw Chrome traffic stays out of sync while the extension’s Traffic and Network Errors monitors continue to report findings.
+
+With both sources enabled, select **Match requests across sources** in the session’s **Traffic** view. A unique pair with the same HTTP method and URL within 500 ms appears as one entry with the Observatron tab. Open the entry for links to both original captures. Ambiguous requests remain separate. The matching option applies to the Traffic view.
+
+The proxy runs while the session is syncing. Pausing or finishing sync clears the Chrome setting and stops the proxy. Check the Local Server settings and the session dashboard for startup and capture errors. Proxy requests come from the regular Chrome profile, so they have no tab ID and appear in all-tab traffic and timeline views. The session’s HTTP text body setting and credential redaction apply to both sources.
 
 ## Observed Domains
 
@@ -191,9 +217,11 @@ Under **Add Element Note**, **Active in page** becomes available after you click
 
 Under **Tools → Region**, select **Capture Region**, then drag across the visible page and release. Press **Esc** to cancel. Observatron saves the selected PNG and an event JSON file. Tick **Save with note** before capturing to open the note editor with the region attached.
 
-For video, select **Tools → Region → Start Region Recording**, drag the rectangle, and release to start. A red and green outline marks the recorded area and stays fixed while the page scrolls. An on-page **Stop** button appears below the region when there is room, or moves to another side to stay clear of the recording. In Tools, **Stop and Save** takes the place of the start button and shows a spinner while Chrome saves the WebM video. If Chrome requires access to the current tab, right-click the Observatron toolbar icon and choose **Tools → Start Region Recording**. Keep the side panel open while recording. A change to the source page or viewport ends the recording and saves the frames already captured.
+For a fixed video crop, select **Tools → Video recording → Start Region Recording**, drag the rectangle, and release to start. For an element, use **Record Element → Active in Page** after clicking it, or **Selected in DevTools** after selecting it in **Elements**. The element crop follows the visible element as it moves and saves the recording if the element leaves the viewport or is removed.
 
-Check **Save with note** beside **Start Region Recording** in the **Region** group before you start. After the WebM downloads, Observatron attaches it to your note draft and fills in the source page URL. Edit the draft and select **Save Note** to keep the recording with the note. The WebM is already downloaded when you remove it from the draft or cancel the note.
+A red and green outline marks the recorded area. An on-page **Stop** button appears outside the crop when space permits. In Tools, **Stop and Save** replaces the start controls and shows a spinner while Chrome saves the WebM. If Chrome needs permission to capture the tab, click the Observatron toolbar icon on the target page. For a region you can also right-click the icon and use **Tools → Start Region Recording**. Keep the side panel open while recording. A change to the source page or viewport saves the frames already captured.
+
+Check **Save with note** in **Video recording** before you start. After the WebM downloads, Observatron attaches it to your note draft and fills in the source page URL. Edit the draft and select **Save Note** to keep the recording with the note. The WebM is already downloaded when you remove it from the draft or cancel the note.
 
 In the note editor, select **Attach Region Screenshot** to capture one or more regions. Each preview is captured when you release the pointer and stays with the draft when you scroll or navigate. **Save Note** downloads the PNGs and adds them to the note. Remove individual previews with **Remove**, or use **Cancel** to discard the draft’s captures.
 
@@ -336,6 +364,7 @@ Notes take the format:
 - "? question text to output as the note"
 - "! description of the bug to output as the note"
 - "- todo text to output"
+- `* before checkout` to mark a checkpoint
 - "@type text to output as custom type"
 
 Screenshots saved with a note have `_note_<noteid>` at the end of the filename. The note records the paths to its saved screenshots.
@@ -438,10 +467,24 @@ show notes in side-bar
 
 # Versions
 
+- 1.0.10
+   - Added **Also save event files** for synced sessions. New synced sessions use the server for automatic event files and evidence by default. Local copies can be enabled per session.
+   - Added a [read-only MCP endpoint](#read-only-mcp) for sessions, events, checkpoints, searches, comparisons, and saved queries.
+- 1.0.9
+   - Capture HTTP traffic through mitmproxy with live collection or import after capture. Keep Observatron's traffic monitors running and choose whether to sync its raw traffic as well. Review capture status and errors in Observatron and on the session dashboard.
+   - Match duplicate Observatron and mitmproxy requests in the dashboard’s **Traffic** view and filter matched entries by their originating Chrome tab.
+   - Record the visible part of an active or DevTools-selected element as WebM. The crop follows the element on screen, and **Save with note** attaches the recording to a draft.
 - 1.0.8
    - Added a [local server and dashboard](#local-server-and-dashboard) with a filterable session timeline for browser actions, HTTP traffic, console messages, reviews, notes, and evidence.
    - Added per-session sync with automatic retry when the server reconnects. Text HTTP bodies are captured by default with common credentials redacted. Body capture can be turned off per session.
+   - Generate a pairing key in the dashboard and start, pause, or finish syncing from Observatron. **Sync health** shows the last upload, pending events and files, active capture tabs, and recording gaps.
+   - **Actions History** records drag and drop as a single event with start and end coordinates and source and destination locators when available.
    - Review notes with screenshots, WebM recordings, and MHTML snapshots. Export selected notes and their evidence as a Markdown or HTML ZIP.
+   - Archive a finished session to a verified ZIP that includes its timeline and evidence. Restore it from **Archives** or preview and import a ZIP from disk.
+   - Use **Triage** to review open bugs, grouped HTTP failures, console errors and warnings, and review and monitor findings. Open individual occurrences in the timeline.
+   - Use **Search** to find captured events across sessions and **Compare** to see new, recurring, and resolved findings between two sessions.
+   - Save a **Checkpoint** note with `* before checkout` and open the timeline from that point in the dashboard.
+   - Create named **Saved Queries** for text, URL, event type, HTTP status, or minimum transferred bytes. Reuse them across whole sessions or between two checkpoints.
 - 1.0.7
    - Added **Actions History** across observed tabs. Clicks, double-clicks, input changes, scrolls, and resizes record the time, tab ID, page URL, and element locator when available. Options shows Chrome session storage usage and estimated capacity. History normally adjusts to available storage, with an optional lower cap.
    - Added **Add recent activity** to the note editor, with editable defaults of **50 events** or **3 minutes**. Select user actions, traffic matches, network errors and slow requests, or console messages. The snapshot follows the note into reports and exports.

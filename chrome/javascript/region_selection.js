@@ -20,6 +20,25 @@
         return !document.hidden && location.href === pageUrl && Object.keys(actual).every(key => actual[key] === expected[key]);
     }
 
+    function elementRegion(selection, visible) {
+        const bounds = selection.measure();
+        if (!bounds) return null;
+        const left = Math.max(bounds.left, visible.left);
+        const top = Math.max(bounds.top, visible.top);
+        const right = Math.min(bounds.right, visible.left + visible.width);
+        const bottom = Math.min(bounds.bottom, visible.top + visible.height);
+        return right > left && bottom > top
+            ? {left: left - visible.left, top: top - visible.top, width: right - left, height: bottom - top} : null;
+    }
+
+    function elementSelection(id, pageUrl) {
+        const selection = globalThis.observatronElementRecording;
+        if (selection?.id !== id || document.hidden || location.href !== pageUrl) return null;
+        const visible = viewport();
+        const rect = elementRegion(selection, visible);
+        return rect && {rect, viewport: visible};
+    }
+
     function select(pageUrl, id) {
         if (capture || document.hidden || location.href !== pageUrl) return null;
         selection?.cancel();
@@ -234,14 +253,10 @@
         const outline = document.createElement('div');
         outline.className = 'outline';
         outline.setAttribute('aria-hidden', 'true');
-        // Keep the recording guide and its shadows clear of the captured pixels.
-        const edgeGap = 5;
-        Object.assign(outline.style, {left: `${rect.left - edgeGap}px`, top: `${rect.top - edgeGap}px`,
-            width: `${rect.width + 2 * edgeGap}px`, height: `${rect.height + 2 * edgeGap}px`});
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Stop';
-        button.setAttribute('aria-label', 'Stop and save region recording');
+        button.setAttribute('aria-label', 'Stop and save recording');
         button.addEventListener('click', event => {
             event.stopPropagation();
             button.disabled = true;
@@ -258,25 +273,32 @@
         }
 
         const {width, height} = button.getBoundingClientRect();
-        const left = Math.max(0, Math.min(rect.left + (rect.width - width) / 2, visible.width - width));
-        const top = Math.max(0, Math.min(rect.top + (rect.height - height) / 2, visible.height - height));
-        const gap = 14;
-        const position = [
-            {left, top: rect.top + rect.height + gap},
-            {left, top: rect.top - height - gap},
-            {left: rect.left + rect.width + gap, top},
-            {left: rect.left - width - gap, top}
-        ].find(({left: x, top: y}) => x >= 0 && y >= 0 && x + width <= visible.width && y + height <= visible.height);
-        if (position) {
-            Object.assign(button.style, {left: `${position.left}px`, top: `${position.top}px`, visibility: 'visible'});
-        } else {
-            button.remove();
+        function update(bounds) {
+            // Keep the guide and its shadows outside the crop.
+            const edgeGap = 5;
+            Object.assign(outline.style, {left: `${bounds.left - edgeGap}px`, top: `${bounds.top - edgeGap}px`,
+                width: `${bounds.width + 2 * edgeGap}px`, height: `${bounds.height + 2 * edgeGap}px`});
+            const left = Math.max(0, Math.min(bounds.left + (bounds.width - width) / 2, visible.width - width));
+            const top = Math.max(0, Math.min(bounds.top + (bounds.height - height) / 2, visible.height - height));
+            const gap = 14;
+            const position = [
+                {left, top: bounds.top + bounds.height + gap},
+                {left, top: bounds.top - height - gap},
+                {left: bounds.left + bounds.width + gap, top},
+                {left: bounds.left - width - gap, top}
+            ].find(({left: x, top: y}) => x >= 0 && y >= 0 && x + width <= visible.width && y + height <= visible.height);
+            button.style.visibility = position ? 'visible' : 'hidden';
+            if (position) Object.assign(button.style, {left: `${position.left}px`, top: `${position.top}px`});
         }
-        return host;
+        update(rect);
+        return {host, update};
     }
 
-    async function prepareRecording(id, pageUrl, expected) {
+    async function prepareRecording(id, pageUrl, expected, followElement) {
         if (capture || selection || !matches(pageUrl, expected)) return false;
+        const element = followElement ? globalThis.observatronElementRecording : undefined;
+        if (followElement && (element?.id !== id || !elementRegion(element, expected))) return false;
+        if (element) delete globalThis.observatronElementRecording;
         const sheet = new CSSStyleSheet();
         sheet.replaceSync('observatron-hud { visibility: hidden !important; }');
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
@@ -284,13 +306,33 @@
         const events = new AbortController();
         const {signal} = events;
         let guide;
+        let tracking;
         capture = {
             id,
-            showRegion: rect => { guide ??= recordingGuide(rect, expected, () => port.postMessage({action: 'stop'})); },
+            showRegion: rect => {
+                if (guide) return;
+                guide = recordingGuide(rect, expected, () => port.postMessage({action: 'stop'}));
+                if (!element) return;
+                function track() {
+                    const next = elementRegion(element, expected);
+                    if (!next) {
+                        port.postMessage({action: 'stop', reason: 'The element is no longer visible.'});
+                        return;
+                    }
+                    if (Object.keys(next).some(key => next[key] !== rect[key])) {
+                        rect = next;
+                        guide.update(rect);
+                        port.postMessage({action: 'bounds', rect});
+                    }
+                    tracking = requestAnimationFrame(track);
+                }
+                track();
+            },
             restore: () => {
                 events.abort();
-                guide?.remove();
-                if (globalThis.observatronRegionRecordingHost === guide) delete globalThis.observatronRegionRecordingHost;
+                if (tracking !== undefined) cancelAnimationFrame(tracking);
+                guide?.host.remove();
+                if (globalThis.observatronRegionRecordingHost === guide?.host) delete globalThis.observatronRegionRecordingHost;
                 document.adoptedStyleSheets = document.adoptedStyleSheets.filter(style => style !== sheet);
                 port.disconnect();
             }
@@ -316,7 +358,7 @@
         return true;
     }
 
-    globalThis.observatronRegionTools = {select, prepare, prepareRecording, restore,
+    globalThis.observatronRegionTools = {select, prepare, prepareRecording, elementSelection, restore,
         showRecording: (id, rect) => { if (capture?.id === id) capture.showRegion?.(rect); },
         verify: (id, pageUrl, expected) => capture?.id === id && !selection && matches(pageUrl, expected)};
 })();

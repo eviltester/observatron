@@ -1,7 +1,7 @@
 // Parse note text to determine type and extract text content
 // Pure function with no Chrome API dependencies
 
-const standardNoteTypes = ['note', 'question', 'todo', 'bug'];
+const standardNoteTypes = ['note', 'question', 'todo', 'bug', 'checkpoint'];
 
 function isClosableNoteType(type) {
   return ['question', 'todo', 'bug'].includes(type) || type.endsWith('[]');
@@ -31,6 +31,12 @@ function getSpecialNoteTypeFromString(theString){
     case '-':
       specialNote = 'todo';
       noteText = noteText.substring(1);
+      break;
+    case '*':
+      if (/^\*(?:\s|$)/.test(noteText)) {
+        specialNote = 'checkpoint';
+        noteText = noteText.substring(1);
+      }
       break;
     case '@':
       var words = noteText.split(" ");

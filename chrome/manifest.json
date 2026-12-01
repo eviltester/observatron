@@ -1,6 +1,6 @@
 {
   "name": "Test Observatron",
-  "version": "1.0.8",
+  "version": "1.0.10",
   "description": "Exploratory Testing Tool - Observes browser actions to automatically create logs and screenshots, while you test.",
   "background": {
     "service_worker": "javascript/worker.js"
@@ -61,7 +61,8 @@
      "sidePanel",
      "tabCapture",
      "debugger",
-     "scripting"
+     "scripting",
+     "proxy"
    ],
   "host_permissions": [
     "<all_urls>"

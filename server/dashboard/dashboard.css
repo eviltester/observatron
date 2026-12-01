@@ -91,10 +91,20 @@ main { max-width: 1680px; margin: auto; padding: 22px clamp(14px, 3vw, 38px); }
 #triage-findings ol { padding-inline-start: 2ch; }
 #detail nav { display: flex; gap: 7px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 14px 0; }
 #detail nav button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+#checkpoint-context { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 12px; margin-top: 12px; background: var(--selected); overflow-wrap: anywhere; }
+#saved-queries-panel { padding-block: 12px; }
+.saved-query-picker { display: grid; gap: 4px; width: fit-content; max-width: 100%; margin-bottom: 12px; }
+#saved-query-editor { border-block: 1px solid var(--line); padding: 8px 0; }
+#saved-query-editor summary { cursor: pointer; }
+#saved-query-scope-help, #saved-query-status-message { color: var(--muted); }
+#saved-query-status-message[data-error] { color: var(--danger); }
+#saved-query-status-message, #saved-query-result { margin-top: 8px; }
 #filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; padding: 14px 0; }
 #filters label, #pairing-result label { display: grid; font-size: .9rem; gap: 4px; }
 #filters input, #filters select { width: 145px; }
 #filters #q { width: 190px; }
+#filters #traffic-match-control { display: flex; align-items: center; min-height: 36px; }
+#filters #match-traffic { width: auto; }
 #report-tools { padding-bottom: 14px; }
 .events-layout { display: grid; gap: 14px; }
 .events-layout:has(.event-detail:not([hidden])) { grid-template-columns: minmax(235px, 1fr) minmax(0, 1fr); }

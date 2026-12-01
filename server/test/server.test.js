@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { inflateRawSync } from 'node:zlib';
+import { gzipSync, inflateRawSync } from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { createServer, request as httpRequest } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startObservatronServer } from '../server.js';
 import { verifySessionArchive, writeSessionArchive } from '../session_archive.js';
 
@@ -27,6 +33,205 @@ function archiveText(zip, filename) {
     }
     assert.fail('Missing archive entry ' + filename);
 }
+
+async function proxyFixture(t, {mitmdump, captureBodies = true} = {}) {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-proxy-test-'));
+    const server = await startObservatronServer({port: 0, dataDir: directory, mitmdump});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const dashboardLogin = await fetch(server.url + '/api/v1/dashboard', {method: 'POST', headers: {Origin: server.url}});
+    const dashboard = {Origin: server.url, Cookie: dashboardLogin.headers.get('set-cookie').split(';')[0]};
+    const pairing = await fetch(server.url + '/api/v1/pairing', {method: 'POST', headers: dashboard, body: JSON.stringify({generate: true})});
+    const auth = {Authorization: 'Bearer ' + (await pairing.json()).key};
+    const sessionId = randomUUID();
+    const owner = randomUUID();
+    const path = server.url + '/api/v1/sessions/' + sessionId;
+    const post = (url, data) => fetch(url, {method: 'POST', headers: {...auth, 'Content-Type': 'application/json'},
+        body: JSON.stringify(data)});
+    const added = await post(server.url + '/api/v1/events', {events: [
+        {sessionId, id: sessionId, time: Date.now(), sequence: 1, kind: 'session', data: {name: 'Proxy', state: 'recording', captureBodies}}
+    ]});
+    assert.equal(added.status, 200);
+    return {
+        command: (action, mode, client = owner) => post(path + '/proxy', {action, mode, owner: client}),
+        putRequests: requests => post(server.url + '/api/v1/events', {events: requests.map((event, index) => ({
+            ...event, sessionId, kind: 'request', sequence: index + 2
+        }))}),
+        dashboard: async (resource = '') => {
+            const response = await fetch(path + resource, {headers: dashboard});
+            assert.equal(response.status, 200);
+            return response.json();
+        }
+    };
+}
+
+test('serves synced captures over authenticated read-only MCP', async t => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'observatron-mcp-test-'));
+    const server = await startObservatronServer({port: 0, dataDir});
+    const endpoint = new URL('/mcp', server.url);
+    const client = new Client({name: 'observatron-test', version: '1'});
+    t.after(async () => {
+        await client.close();
+        await server.close();
+        await rm(dataDir, {recursive: true, force: true});
+    });
+    const api = '/api/v1/';
+    const post = (route, headers, data) => fetch(server.url + api + route, {method: 'POST',
+        headers: {...headers, 'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+    const origin = {Origin: server.url};
+    const login = await post('dashboard', origin);
+    const dashboard = {...origin, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    assert.equal((await post('mcp-access', origin)).status, 401);
+    const access = await post('mcp-access', dashboard);
+    assert.equal(access.status, 200);
+    const {url, key} = await access.json();
+    assert.equal(url, endpoint.href);
+    const mcp = {Authorization: 'Bearer ' + key};
+    const pairing = await post('pairing', dashboard, {generate: true});
+    const extension = {Authorization: 'Bearer ' + (await pairing.json()).key};
+    assert.equal((await fetch(endpoint, {headers: extension})).status, 401);
+    assert.equal((await fetch(endpoint, {headers: {...mcp, Origin: 'https://example.test'}})).status, 403);
+    assert.equal((await post('events', mcp, {events: []})).status, 401);
+    const sessionId = randomUUID();
+    const time = Date.now();
+    const entry = (id, sequence, kind, data) => ({sessionId, id, sequence, time: time + sequence, kind, tab: 'tab-mcp', data});
+    const added = await post('events', extension, {events: [
+        entry(sessionId, 1, 'session', {name: 'Checkout test', charter: 'Try a failed order', state: 'recording'}),
+        entry('checkpoint-before', 2, 'note', {type: 'checkpoint', text: 'Before checkout'}),
+        entry('request-1', 3, 'request', {method: 'POST', status: 503, url: 'https://example.test/checkout',
+            responseBody: {text: 'Sample server error'.padEnd(8000, '.') + 'End of response'}}),
+        entry('checkpoint-after', 4, 'note', {type: 'checkpoint', text: 'After checkout'})
+    ]});
+    assert.equal(added.status, 200);
+    const saved = await post('saved-queries', dashboard, {name: 'Server errors', filters: {kind: 'request', status: '5xx'}});
+    assert.equal(saved.status, 201);
+    const queryId = (await saved.json()).id;
+    await client.connect(new StreamableHTTPClientTransport(endpoint, {requestInit: {headers: mcp}}));
+    const {tools} = await client.listTools();
+    assert.equal(tools.length, 9);
+    assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+    async function call(name, args = {}) {
+        const result = await client.callTool({name, arguments: args});
+        assert.notEqual(result.isError, true, result.content[0].text);
+        return JSON.parse(result.content[0].text);
+    }
+    assert.equal((await call('list_sessions')).sessions[0].id, sessionId);
+    assert.equal((await call('get_session', {sessionId})).charter, 'Try a failed order');
+    assert.equal((await call('list_checkpoints', {sessionId})).events.length, 2);
+    assert.equal((await call('list_session_events', {sessionId, afterCheckpoint: 'checkpoint-before'})).events[0].id, 'request-1');
+    assert.equal((await call('search_events', {q: 'Sample server error'})).results[0].id, 'request-1');
+    assert.equal((await call('list_saved_queries')).queries[0].id, queryId);
+    assert.deepEqual((await call('run_saved_query', {sessionId, queryId, fromCheckpoint: 'checkpoint-before',
+        toCheckpoint: 'checkpoint-after'})).events.map(event => event.id), ['request-1']);
+    const eventId = 'request-1';
+    assert.equal((await call('get_event', {sessionId, eventId})).data.responseBody.text, undefined);
+    const firstBody = (await call('get_event', {sessionId, eventId, includeBodies: true})).data.responseBody;
+    assert.match(firstBody.text, /^Sample server error/);
+    const lastBody = (await call('get_event', {sessionId, eventId, includeBodies: true, bodyOffset: firstBody.nextOffset})).data.responseBody;
+    assert.equal(lastBody.text, 'End of response');
+    assert.equal(lastBody.nextOffset, null);
+});
+
+test('matches unique traffic pairs before applying tab, source, search, time and pagination filters', async t => {
+    const {putRequests, dashboard} = await proxyFixture(t);
+    const time = Date.now();
+    const url = 'https://fixture.example/checkout?q=Blue';
+    const data = {method: 'GET', url, status: 200};
+    const request = (id, offset, details, tab) => ({id, time: time + offset, data: {...data, ...details}, tab});
+    const proxy = (id, offset, details) => request(id, offset, {...details, source: 'mitmproxy'});
+    const sent = await putRequests([
+        request('chrome-match', 100, {url: url + '#changed', pageUrl: 'https://fixture.example/pay'}, 'Tab 1'),
+        proxy('proxy-match', 120, {responseBody: {state: 'retained', text: 'Unique proxy evidence'}}),
+        request('chrome-ambiguous-1', 1000, {}, 'Tab 1'),
+        request('chrome-ambiguous-2', 1010, {}, 'Tab 2'),
+        proxy('proxy-ambiguous', 1020),
+        request('chrome-conflict', 2100, {}, 'Tab 1'),
+        proxy('proxy-conflict', 2120, {status: 500}),
+        request('chrome-cached', 3000, {fromDiskCache: true}, 'Tab 1'),
+        proxy('proxy-cached', 3020),
+        request('chrome-different-method', 4000, {method: 'POST'}, 'Tab 1'),
+        proxy('proxy-different-method', 4020),
+        request('chrome-late', 5000, {}, 'Tab 1'),
+        proxy('proxy-late', 5501),
+        request('chrome-case', 7000, {url: url.toLowerCase()}, 'Tab 1'),
+        proxy('proxy-case', 7020)
+    ]);
+    assert.equal(sent.status, 200);
+
+    const ids = result => result.events.map(event => event.id);
+    assert.equal((await dashboard('/traffic')).events.length, 15);
+    const matched = await dashboard('/traffic?match=1');
+    assert.equal(matched.events.length, 14);
+    const combined = matched.events.find(event => event.id === 'chrome-match');
+    assert.equal(combined.tab, 'Tab 1');
+    assert.equal(combined.data.pageUrl, 'https://fixture.example/pay');
+    assert.equal(combined.data.responseBody.text, 'Unique proxy evidence');
+    assert.deepEqual(combined.match, {chromeId: 'chrome-match', proxyId: 'proxy-match', differenceMs: 20});
+    assert.deepEqual(matched.events.filter(event => event.match).map(event => event.id), ['chrome-match']);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&source=mitmproxy&tab=Tab+1')), ['chrome-match']);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&source=mitmproxy&tab=Tab+2')), []);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&source=chrome&q=unique+proxy')), ['chrome-match']);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&source=mitmproxy&url=%2Fpay')), ['chrome-match']);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&from=' + (time + 101) + '&to=' + (time + 120))), []);
+    const first = await dashboard('/traffic?match=1&limit=1');
+    assert.deepEqual(ids(first), ['proxy-case']);
+    assert.deepEqual(ids(await dashboard('/traffic?match=1&before=' + first.next)), ids(matched).slice(1));
+    assert.equal((await dashboard('/events/proxy-match')).tab, null);
+});
+
+test('reports a missing mitmdump executable to the client and dashboard', async t => {
+    const {command, dashboard} = await proxyFixture(t, {mitmdump: join(tmpdir(), randomUUID(), 'mitmdump')});
+    const response = await command('start', 'live');
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /Install mitmproxy/);
+    for (let attempt = 0; attempt < 50 && (await dashboard()).proxyCapture.state !== 'error'; ++attempt) await delay(20);
+    assert.match((await dashboard()).proxyCapture.error, /Install mitmproxy/);
+    assert.match((await dashboard('/timeline?kind=capture-gap')).events[0].data.detail, /Install mitmproxy/);
+});
+
+test('imports proxy capture on stop or shows it live with source labels and redaction', {
+    skip: spawnSync('mitmdump', ['--version'], {windowsHide: true}).status !== 0
+}, async t => {
+    const {command, dashboard} = await proxyFixture(t);
+    const fixture = createServer((req, res) => {
+        res.writeHead(503, {'content-type': 'application/json', 'content-encoding': 'gzip', 'set-cookie': 'session=hidden-cookie'});
+        res.end(gzipSync(JSON.stringify({problem: 'Unavailable', password: 'hidden-password'})));
+    }).listen(0, '127.0.0.1');
+    t.after(() => fixture.close());
+    await once(fixture, 'listening');
+    const visit = port => new Promise((resolve, reject) => {
+        const host = '127.0.0.1:' + fixture.address().port;
+        httpRequest({host: '127.0.0.1', port, path: 'http://' + host + '/checkout?token=hidden-token',
+            headers: {host}}, response => {
+            response.resume();
+            response.once('end', () => resolve(response.statusCode));
+        }).once('error', reject).end();
+    });
+    for (const mode of ['live', 'import']) {
+        const response = await command('start', mode);
+        assert.equal(response.status, 200, await response.clone().text());
+        const run = await response.json();
+        assert.equal(run.state, 'capturing');
+        assert.equal((await command('stop', undefined, randomUUID())).status, 409);
+        assert.equal(await visit(run.port), 503);
+        for (let attempt = 0; attempt < 50 && (await dashboard()).proxyCapture.entries !== 1; ++attempt) await delay(20);
+        assert.equal((await dashboard()).proxyCapture.entries, 1);
+        assert.equal((await dashboard('/traffic?source=mitmproxy')).events.length, 1);
+        const stopped = await command('stop');
+        assert.equal((await stopped.json()).state, 'complete');
+    }
+    const {events} = await dashboard('/traffic?source=mitmproxy');
+    assert.equal(events.length, 2);
+    assert.equal((await dashboard('/traffic?source=chrome')).events.length, 0);
+    for (const event of events) {
+        assert.equal(event.tab, null);
+        assert.equal(event.data.responseHeaders['set-cookie'], '[redacted]');
+        assert.equal(JSON.parse(event.data.responseBody.text).password, '[redacted]');
+        assert.equal(new URL(event.data.url).searchParams.get('token'), '[redacted]');
+    }
+});
 
 test('pairs, stores a session, resumes evidence, exports selected notes and deletes the archive', async t => {
     const directory = await mkdtemp(join(tmpdir(), 'observatron-server-test-'));
@@ -308,6 +513,135 @@ test('archives a finished session, preserves its complete evidence and removes l
     assert.equal(original.name, session.name);
     const copied = await (await request('sessions/' + copy.sessionId, {headers: dashboard})).json();
     assert.equal(copied.name, competing.name);
+});
+
+test('lists checkpoint notes and pages through subsequent activity on the originating tab', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-checkpoint-test-'));
+    const server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const request = (path, options) => fetch(server.url + '/api/v1/' + path, options);
+    const login = await request('dashboard', {method: 'POST', headers: {Origin: server.url}});
+    const dashboard = {Origin: server.url, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    const pairing = await request('pairing', {method: 'POST', headers: dashboard, body: JSON.stringify({generate: true})});
+    const {key} = await pairing.json();
+    const sessionId = randomUUID();
+    const at = Date.now();
+    const pageUrl = 'https://example.test/checkout';
+    const rows = [
+        [sessionId, 'session', -10, {name: 'Checkout', state: 'recording'}],
+        ['same-time-before', 'action', 0, {pageUrl}, 'Tab 1'],
+        ['checkpoint', 'note', 0, {type: 'checkpoint', text: 'Before checkout', pageUrl}, 'Tab 1'],
+        ['same-time-after', 'action', 0, {pageUrl}, 'Tab 1'],
+        ['other-tab', 'action', 1, {pageUrl}, 'Tab 2'],
+        ['request', 'request', 2, {status: 500, url: pageUrl}, 'Tab 1'],
+        ['console', 'console', 2, {message: 'Checkout failed'}, 'Tab 1'],
+        ['unscoped', 'note', 3, {type: 'checkpoint', text: 'For all tabs'}],
+        ['regular-note', 'note', 4, {type: 'note', text: 'After checkout'}],
+        ['late-before', 'action', -1, {pageUrl}, 'Tab 1']
+    ];
+    const events = rows.map(([id, kind, offset, data, tab], index) => ({
+        sessionId, id, kind, sequence: index + 1, time: at + offset, data, tab
+    }));
+    assert.equal((await request('events', {method: 'POST', headers: {Authorization: 'Bearer ' + key},
+        body: JSON.stringify({events})})).status, 200);
+    const read = async path => {
+        const response = await request('sessions/' + sessionId + path, {headers: dashboard});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const ids = result => result.events.map(event => event.id);
+    assert.deepEqual(ids(await read('/checkpoints')), ['unscoped', 'checkpoint']);
+    assert.deepEqual(ids(await read('/notes')), ['regular-note', 'unscoped', 'checkpoint']);
+    const timeline = '/timeline?afterCheckpoint=checkpoint';
+    const first = await read(timeline + '&limit=1');
+    assert.deepEqual(ids(first), ['same-time-after']);
+    assert.deepEqual(ids(await read(timeline + '&after=' + first.next)), ['request', 'console']);
+    assert.deepEqual(ids(await read(timeline + '&kind=console')), ['console']);
+    assert.deepEqual(ids(await read('/timeline?afterCheckpoint=unscoped')), ['regular-note']);
+    assert.equal((await request('sessions/' + sessionId + '/timeline?afterCheckpoint=regular-note', {headers: dashboard})).status, 404);
+});
+
+test('persists and reuses named queries over whole sessions and bounded checkpoint ranges', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'observatron-saved-query-test-'));
+    let server = await startObservatronServer({port: 0, dataDir: directory});
+    t.after(async () => {
+        await server.close();
+        await rm(directory, {recursive: true, force: true});
+    });
+    const request = (path, options) => fetch(server.url + '/api/v1/' + path, options);
+    async function login() {
+        const response = await request('dashboard', {method: 'POST', headers: {Origin: server.url}});
+        return {Origin: server.url, Cookie: response.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json'};
+    }
+    let dashboard = await login();
+    const save = (path, definition, method = 'POST') => request(path, {method, headers: dashboard, body: JSON.stringify(definition)});
+    const {key} = await (await save('pairing', {generate: true})).json();
+    const definition = {name: 'Checkout failures', filters: {url: '/checkout', status: '5XX', minBytes: 250}};
+    const created = await save('saved-queries', definition);
+    assert.equal(created.status, 201);
+    const query = await created.json();
+    assert.deepEqual(query.filters, {url: '/checkout', kind: 'request', status: '5xx', minBytes: 250});
+    assert.equal((await save('saved-queries', {...definition, name: 'checkout failures'})).status, 409);
+    assert.equal((await save('saved-queries', {name: 'Invalid status', filters: {status: 'abc'}})).status, 400);
+
+    const sessionId = randomUUID();
+    const secondSessionId = randomUUID();
+    const good = {url: 'https://fixture.example/checkout', status: 500, encodedBytes: 500};
+    const checkpoint = {type: 'checkpoint', text: 'Marker'};
+    const session = {state: 'finished', name: 'Checkout'};
+    const rows = [
+        [sessionId, 'session', session],
+        ['before', 'request', good, 'Tab 1'],
+        ['start', 'note', checkpoint, 'Tab 1'],
+        ['match', 'request', good, 'Tab 1'],
+        ['tab-2', 'request', good, 'Tab 2'],
+        ['missing-size', 'request', {...good, encodedBytes: undefined}, 'Tab 1'],
+        ['different-url', 'request', {...good, url: 'https://fixture.example/cart'}, 'Tab 1'],
+        ['success', 'request', {...good, status: 200}, 'Tab 1'],
+        ['second-match', 'request', {...good, status: 503, encodedBytes: 250}, 'Tab 1'],
+        ['end', 'note', checkpoint, 'Tab 1'],
+        ['after', 'request', good, 'Tab 1'],
+        ['cross-tab-end', 'note', checkpoint, 'Tab 2'],
+        [secondSessionId, 'session', session, undefined, secondSessionId],
+        ['other-session', 'request', good, 'Tab 1', secondSessionId]
+    ];
+    const at = Date.now();
+    const events = rows.map(([id, kind, data, tab, source = sessionId], index) => ({
+        id, kind, data, tab, sessionId: source, time: at + index, sequence: index + 1
+    }));
+    assert.equal((await request('events', {method: 'POST', headers: {Authorization: 'Bearer ' + key},
+        body: JSON.stringify({events})})).status, 200);
+    await server.close();
+    server = await startObservatronServer({port: 0, dataDir: directory});
+    dashboard = await login();
+    const read = async path => {
+        const response = await request(path, {headers: dashboard});
+        assert.equal(response.status, 200);
+        return response.json();
+    };
+    const run = 'sessions/' + sessionId + '/saved-queries/' + query.id;
+    const ids = result => result.events.map(event => event.id);
+    assert.deepEqual((await read('saved-queries')).queries, [query]);
+    assert.deepEqual(ids(await read(run)), ['after', 'second-match', 'tab-2', 'match', 'before']);
+    assert.deepEqual(ids(await read('sessions/' + secondSessionId + '/saved-queries/' + query.id)), ['other-session']);
+    const range = run + '?fromCheckpoint=start&toCheckpoint=end';
+    const first = await read(range + '&limit=1');
+    assert.deepEqual(ids(first), ['match']);
+    assert.deepEqual(ids(await read(range + '&after=' + first.next)), ['second-match']);
+    assert.deepEqual(ids(await read(run + '?fromCheckpoint=start&toCheckpoint=cross-tab-end')), ['match', 'tab-2', 'second-match', 'after']);
+    assert.equal((await request(run + '?fromCheckpoint=end&toCheckpoint=start', {headers: dashboard})).status, 400);
+    assert.equal((await request(run + '?fromCheckpoint=start&toCheckpoint=missing', {headers: dashboard})).status, 404);
+
+    const queryPath = 'saved-queries/' + query.id;
+    const edited = await save(queryPath, {...definition, name: 'Checkout 503', filters: {status: '503'}, revision: query.revision}, 'PUT');
+    assert.equal(edited.status, 200);
+    assert.equal((await request(run + '?revision=1', {headers: dashboard})).status, 409);
+    assert.deepEqual(ids(await read(run)), ['second-match']);
+    assert.equal((await request(queryPath + '?revision=2', {method: 'DELETE', headers: dashboard})).status, 200);
+    assert.deepEqual((await read('saved-queries')).queries, []);
 });
 
 test('groups repeated findings, lists only open bugs, and links to their stored events', async t => {

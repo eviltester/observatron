@@ -20,6 +20,7 @@
         <div class="header-actions">
             <button id="refresh" type="button">Refresh</button>
             <button id="pairing" data-pairing type="button" disabled>Extension pairing</button>
+            <button id="mcp-access" type="button">Read-only MCP</button>
         </div>
     </header>
     <main>
@@ -39,6 +40,23 @@
                 </div>
             </div>
             <p id="pairing-status" role="status" hidden></p>
+        </dialog>
+        <dialog id="mcp-dialog" aria-labelledby="mcp-title">
+            <form method="dialog" class="dialog-heading">
+                <h2 id="mcp-title">Read-only MCP</h2>
+                <button type="submit" aria-label="Close MCP settings">×</button>
+            </form>
+            <p>Connect an MCP client with Streamable HTTP. Send the read-only key as an <code>Authorization: Bearer</code> header.</p>
+            <p><code id="mcp-address"></code></p>
+            <button id="mcp-show-key" type="button">Show read-only key</button>
+            <div id="mcp-key-result" hidden>
+                <label for="mcp-key">Read-only key</label>
+                <div class="key-row">
+                    <input id="mcp-key" type="text" readonly autocomplete="off" spellcheck="false">
+                    <button id="mcp-copy-key" type="button">Copy key</button>
+                </div>
+            </div>
+            <p id="mcp-status" role="status"></p>
         </dialog>
         <p id="error" role="status" hidden></p>
         <section id="search-page" class="archive" aria-labelledby="search-title" hidden>
@@ -130,14 +148,27 @@
                         <button id="sync-gaps" type="button" hidden>Show capture gaps</button>
                     </div>
                     <p id="sync-health-message"></p>
+                    <p id="proxy-capture-status" role="status" hidden></p>
                     <dl id="session-health"></dl>
                 </section>
                 <nav aria-label="Session views">
                     <button type="button" data-view="timeline" aria-pressed="true">Timeline</button>
                     <button type="button" data-view="traffic" aria-pressed="false">Traffic</button>
                     <button type="button" data-view="triage" aria-pressed="false">Triage</button>
+                    <button type="button" data-view="checkpoints" aria-pressed="false">Checkpoints</button>
+                    <button type="button" data-view="saved-queries" aria-pressed="false">Saved Queries</button>
                     <button type="button" data-view="notes" aria-pressed="false">Notes &amp; Report</button>
                 </nav>
+                <section id="checkpoint-context" aria-labelledby="checkpoint-title" hidden>
+                    <div>
+                        <h3 id="checkpoint-title" tabindex="-1"></h3>
+                        <small id="checkpoint-meta"></small>
+                    </div>
+                    <div class="header-actions">
+                        <button id="view-checkpoint-note" type="button">View checkpoint note</button>
+                        <button id="clear-checkpoint" type="button">Show full timeline</button>
+                    </div>
+                </section>
                 <section id="triage-panel" aria-label="Session triage" hidden>
                     <dl id="triage-totals" aria-label="Finding counts"></dl>
                     <h3 id="triage-bug-title">Open bugs</h3>
@@ -159,10 +190,48 @@
                     <ul id="triage-findings"></ul>
                     <button id="triage-more" type="button" hidden>Load more groups</button>
                 </section>
+                <section id="saved-queries-panel" aria-label="Saved queries" hidden>
+                    <label class="saved-query-picker">Saved query
+                        <select id="saved-query-choice"><option value="">New query</option></select>
+                    </label>
+                    <details id="saved-query-editor">
+                        <summary>Create a query</summary>
+                        <form id="saved-query-form" class="query-form">
+                            <label>Name<input id="saved-query-name" type="text" maxlength="100" required></label>
+                            <label>Contains text<input id="saved-query-q" type="search" maxlength="500"></label>
+                            <label>Page or request URL contains<input id="saved-query-url" type="search" maxlength="2048"></label>
+                            <label>Event type<select id="saved-query-kind"></select></label>
+                            <label>HTTP status<input id="saved-query-status" type="text" maxlength="3" placeholder="404 or 5xx"></label>
+                            <label>Minimum transferred bytes<input id="saved-query-minBytes" type="number" min="0" step="1"></label>
+                            <button id="save-query" type="submit">Save query</button>
+                            <button id="delete-query" class="danger" type="button" hidden>Delete query</button>
+                        </form>
+                    </details>
+                    <form id="run-query-form" class="query-form">
+                        <label>Run across <select id="saved-query-scope">
+                            <option value="session">Whole session</option>
+                            <option value="range">Between checkpoints</option>
+                        </select></label>
+                        <label id="saved-query-start-label" hidden>Start checkpoint<select id="saved-query-start"></select></label>
+                        <label id="saved-query-end-label" hidden>End checkpoint<select id="saved-query-end"></select></label>
+                        <button id="run-query" type="submit" disabled>Run query</button>
+                    </form>
+                    <p id="saved-query-scope-help" hidden></p>
+                    <p id="saved-query-status-message" role="status" hidden></p>
+                    <h3 id="saved-query-result" hidden></h3>
+                </section>
                 <form id="filters">
                     <label>Search<input id="q" type="search" placeholder="Find in captured data"></label>
                     <label>Page or request URL<input id="url" type="search"></label>
-                    <label>Tab<select id="tab"><option value="">All tabs</option></select></label>
+                    <label id="tab-filter">Tab<select id="tab"><option value="">All tabs</option></select></label>
+                    <label id="traffic-source-filter" hidden>Source<select id="source">
+                        <option value="">All sources</option><option value="chrome">Observatron</option>
+                        <option value="mitmproxy">mitmproxy</option>
+                    </select></label>
+                    <label id="traffic-match-control" hidden
+                        title="Pair unique Observatron and mitmproxy entries with the same method and URL within 500 ms.">
+                        <input type="checkbox" id="match-traffic"> Match requests across sources
+                    </label>
                     <label id="kind-filter">Event type<select id="kind">
                         <option value="">All events</option><option value="action">User actions</option>
                         <option value="page">Page events</option><option value="request">HTTP requests</option>

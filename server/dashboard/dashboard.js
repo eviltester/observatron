@@ -36,6 +36,7 @@ if (searchPage || comparePage) {
     document.title = label + ' | Observatron Server';
 }
 let view = 'timeline';
+let activeCheckpoint;
 let selectedEvent;
 let currentEvents = [];
 let next;
@@ -55,6 +56,14 @@ let requestedEvent = pageQuery.get('event');
 let queryOptionsLoaded = false;
 let searchNext;
 let activeComparison;
+let savedQueries = [];
+let savedQueryRun;
+const savedQueryFields = ['q', 'url', 'kind', 'status', 'minBytes'];
+const queryChoice = el('saved-query-choice');
+const queryScope = el('saved-query-scope');
+const queryStart = el('saved-query-start');
+const queryEnd = el('saved-query-end');
+el('saved-query-kind').replaceChildren(...Array.from(el('kind').options, option => option.cloneNode(true)));
 const importPreview = el('import-preview');
 const importCopy = el('import-as-copy');
 const importButton = el('confirm-import');
@@ -122,6 +131,8 @@ const storageSize = bytes => {
 };
 const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
 const eventLink = (session, id) => '/session/' + encodeURIComponent(session) + '?' + new URLSearchParams({event: id});
+const isCheckpoint = event => event.kind === 'note' && event.data.type === 'checkpoint';
+const trafficSourceName = event => event.match ? 'Observatron + mitmproxy' : event.data.source === 'mitmproxy' ? 'mitmproxy' : 'Observatron';
 
 async function loadQueryOptions() {
     if (queryOptionsLoaded) return;
@@ -307,6 +318,7 @@ async function loadSession() {
     el('delete').hidden = session.state !== 'finished';
     el('archive').hidden = session.state !== 'finished';
     renderSyncHealth(session);
+    renderProxyStatus(session.proxyCapture);
     const totals = el('session-totals');
     totals.replaceChildren();
     for (const [kind, label] of [['action', 'Actions'], ['request', 'Requests'], ['console', 'Console'],
@@ -342,10 +354,22 @@ function renderSyncHealth(session) {
         element(item, 'dt', label);
         element(item, 'dd', value);
     }
-    const waitingForUploads = Boolean(pendingEvidence || pending?.entries || pending?.files);
+    const waitingForProxy = ['starting', 'capturing', 'stopping'].includes(session.proxyCapture?.state);
+    const waitingForUploads = Boolean(pendingEvidence || pending?.entries || pending?.files || waitingForProxy);
     const archive = el('archive');
     if (!archive.hasAttribute('data-busy')) archive.disabled = waitingForUploads;
-    archive.title = waitingForUploads ? 'Wait for this session’s uploads to finish before archiving.' : '';
+    archive.title = waitingForProxy ? 'Wait for proxy capture to finish before archiving.'
+        : waitingForUploads ? 'Wait for this session’s uploads to finish before archiving.' : '';
+}
+
+function renderProxyStatus(proxy) {
+    const status = el('proxy-capture-status');
+    status.hidden = !proxy || proxy.state === 'off';
+    status.classList.toggle('danger', proxy?.state === 'error' || Boolean(proxy?.warning));
+    if (status.hidden) return;
+    const label = {starting: 'Starting mitmproxy', capturing: proxy.mode === 'live' ? 'Collecting proxy traffic live' : 'Staging proxy traffic for import',
+        stopping: 'Finishing proxy capture', complete: 'Proxy capture complete', error: proxy.error}[proxy.state];
+    status.textContent = [label, proxy.entries === undefined ? '' : count(proxy.entries) + ' requests', proxy.warning].filter(Boolean).join(' · ');
 }
 
 async function loadArchives() {
@@ -393,27 +417,40 @@ function params() {
     const query = new URLSearchParams();
     for (const id of ['q', 'url', 'tab', 'kind', 'from', 'to']) {
         const value = el(id).value.trim();
-        if (!value || (id === 'kind' && view !== 'timeline')) continue;
+        if (!value || (id === 'kind' && view !== 'timeline') || (id === 'tab' && activeCheckpoint?.tab)) continue;
         query.set(id, ['from', 'to'].includes(id) ? new Date(value).valueOf() : value);
+    }
+    if (view === 'traffic') {
+        if (el('source').value) query.set('source', el('source').value);
+        if (el('match-traffic').checked) query.set('match', '1');
     }
     return query;
 }
 
-async function loadEvents(older = false) {
+async function loadEvents(append = false) {
     const request = ++version;
     const query = params();
-    if (older && next) query.set('before', next);
+    if (activeCheckpoint) query.set('afterCheckpoint', activeCheckpoint.id);
+    if (append && next) query.set(activeCheckpoint ? 'after' : 'before', next);
     const result = await get(path('/' + view + '?' + query));
     if (request !== version) return;
-    currentEvents = older ? [...currentEvents, ...result.events] : result.events;
+    const emptyText = [...query.keys()].some(key => !['afterCheckpoint', 'match'].includes(key)) ? 'No entries match these filters.'
+        : activeCheckpoint ? 'No activity has synced after this checkpoint yet.'
+        : ({timeline: 'No timeline entries yet.', traffic: 'No HTTP requests have synced for this session yet.',
+            checkpoints: 'Save a note starting with * in Observatron to mark a checkpoint.',
+            notes: 'Save a note in Observatron to review it here.'})[view];
+    await renderEventResults(result, append, emptyText, Boolean(activeCheckpoint));
+}
+
+async function renderEventResults(result, append, emptyText, forward) {
+    currentEvents = append ? [...currentEvents, ...result.events] : result.events;
     next = result.next;
     const list = el('events');
     list.replaceChildren();
     el('empty').hidden = currentEvents.length > 0;
-    el('empty').textContent = [...query.keys()].length ? 'No entries match these filters.'
-        : ({timeline: 'No timeline entries yet.', traffic: 'No HTTP requests have synced for this session yet.',
-            notes: 'Save a note in Observatron to review it here.'})[view];
+    el('empty').textContent = emptyText;
     el('more').hidden = !next;
+    el('more').textContent = forward ? 'Load later events' : 'Load older events';
     for (const event of currentEvents) {
         const li = element(list, 'li');
         if (view === 'notes') {
@@ -435,7 +472,8 @@ async function loadEvents(older = false) {
         const button = element(li, 'button');
         button.type = 'button';
         button.setAttribute('aria-pressed', String(selectedEvent?.id === event.id));
-        element(button, 'small', moment(event.time) + ' · ' + (labels[event.kind] || event.kind) + (event.tab ? ' · ' + event.tab : ''));
+        const label = isCheckpoint(event) ? 'Checkpoint' : labels[event.kind] || event.kind;
+        element(button, 'small', [moment(event.time), label, event.kind === 'request' && trafficSourceName(event), event.tab].filter(Boolean).join(' · '));
         element(button, 'strong', event.title);
         button.addEventListener('click', () => {
             list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
@@ -447,22 +485,150 @@ async function loadEvents(older = false) {
     if (fresh && (refreshSelectedNote || JSON.stringify(fresh) !== JSON.stringify(selectedEvent))) await inspect(fresh);
 }
 
-async function selectView(value) {
+async function selectView(value, checkpoint) {
     view = value;
+    activeCheckpoint = checkpoint;
     version++;
     triageVersion++;
     selectedEvent = undefined;
     selectionVersion++;
     eventDetail.hidden = true;
     el('kind-filter').hidden = view !== 'timeline';
+    el('traffic-source-filter').hidden = view !== 'traffic';
+    el('traffic-match-control').hidden = view !== 'traffic';
+    el('checkpoint-context').hidden = !checkpoint;
+    el('tab-filter').hidden = Boolean(checkpoint?.tab);
+    if (checkpoint) {
+        el('checkpoint-title').textContent = 'Activity since ' + checkpoint.title;
+        el('checkpoint-meta').textContent = [moment(checkpoint.time), checkpoint.tab || 'All tabs'].join(' · ');
+    }
     const triage = view === 'triage';
-    filters.hidden = triage;
-    el('session-events').hidden = triage;
+    const savedQueryView = view === 'saved-queries';
+    filters.hidden = triage || savedQueryView;
+    el('session-events').hidden = triage || savedQueryView;
     el('triage-panel').hidden = !triage;
+    el('saved-queries-panel').hidden = !savedQueryView;
     el('report-tools').hidden = view !== 'notes';
     for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
     if (triage) await loadTriage();
+    else if (savedQueryView) {
+        clearSavedQueryResults();
+        await Promise.all([loadSavedQueries(), loadQueryCheckpoints()]);
+    }
     else await loadEvents();
+}
+
+const selectedSavedQuery = () => savedQueries.find(query => query.id === queryChoice.value);
+
+function showSavedQueryStatus(message = '', error = false) {
+    const status = el('saved-query-status-message');
+    status.textContent = message;
+    status.hidden = !message;
+    status.toggleAttribute('data-error', error);
+}
+
+function clearSavedQueryResults() {
+    savedQueryRun = undefined;
+    if (view !== 'saved-queries') return;
+    version++;
+    selectionVersion++;
+    selectedEvent = undefined;
+    eventDetail.hidden = true;
+    el('session-events').hidden = true;
+    el('saved-query-result').hidden = true;
+}
+
+function updateSavedQueryScope() {
+    const ranged = queryScope.value === 'range';
+    const complete = queryStart.value && queryEnd.value;
+    const ordered = complete && queryStart.selectedIndex < queryEnd.selectedIndex;
+    el('saved-query-start-label').hidden = !ranged;
+    el('saved-query-end-label').hidden = !ranged;
+    el('run-query').disabled = !selectedSavedQuery() || (ranged && !ordered);
+    let message = '';
+    if (ranged) {
+        if (queryStart.options.length < 3) message = 'Save at least two Checkpoint notes in this session to use a range.';
+        else if (complete && !ordered) message = 'Choose an end checkpoint after the start checkpoint.';
+        else if (ordered) {
+            const tab = queryStart.selectedOptions[0].dataset.tab;
+            message = tab && tab === queryEnd.selectedOptions[0].dataset.tab ? 'Activity on ' + tab : 'Activity across all tabs';
+        }
+    }
+    el('saved-query-scope-help').textContent = message;
+    el('saved-query-scope-help').hidden = !message;
+}
+
+async function loadQueryCheckpoints() {
+    if (queryScope.value !== 'range') return;
+    const query = new URLSearchParams({summary: '1', limit: 200});
+    const checkpoints = [];
+    let cursor;
+    do {
+        if (cursor) query.set('before', cursor);
+        const result = await get(path('/checkpoints?' + query));
+        checkpoints.push(...result.events);
+        cursor = result.next;
+    } while (cursor);
+    checkpoints.reverse();
+    for (const select of [queryStart, queryEnd]) {
+        const selected = select.value;
+        select.replaceChildren(new Option('Choose a checkpoint', ''), ...checkpoints.map(checkpoint => {
+            const option = new Option([checkpoint.title, moment(checkpoint.time), checkpoint.tab].filter(Boolean).join(' · '), checkpoint.id);
+            option.dataset.tab = checkpoint.tab || '';
+            return option;
+        }));
+        if (checkpoints.some(checkpoint => checkpoint.id === selected)) select.value = selected;
+    }
+    updateSavedQueryScope();
+}
+
+function showSavedQueryEditor() {
+    const query = selectedSavedQuery();
+    const editor = el('saved-query-editor');
+    editor.querySelector('summary').textContent = query ? 'Edit query' : 'Create a query';
+    editor.open = !query;
+    el('saved-query-name').value = query?.name ?? '';
+    for (const field of savedQueryFields) el('saved-query-' + field).value = query?.filters[field] ?? '';
+    updateSavedQueryHttpFields();
+    el('delete-query').hidden = !query;
+    showSavedQueryStatus();
+    clearSavedQueryResults();
+    updateSavedQueryScope();
+}
+
+function updateSavedQueryHttpFields() {
+    const kind = el('saved-query-kind').value;
+    for (const field of ['status', 'minBytes']) el('saved-query-' + field).disabled = Boolean(kind && kind !== 'request');
+}
+
+async function loadSavedQueries(preferred = queryChoice.value) {
+    const {queries} = await get('saved-queries');
+    renderSavedQueryChoices(queries, preferred);
+}
+
+function renderSavedQueryChoices(queries, preferred) {
+    savedQueries = queries;
+    queryChoice.replaceChildren(new Option('New query', ''), ...queries.map(query => new Option(query.name, query.id)));
+    if (queries.some(query => query.id === preferred)) queryChoice.value = preferred;
+    else if (queries.length) queryChoice.value = queries[0].id;
+    showSavedQueryEditor();
+}
+
+async function loadSavedQueryResults(append = false) {
+    const run = savedQueryRun;
+    const request = ++version;
+    const params = new URLSearchParams({revision: run.query.revision});
+    if (run.start) {
+        params.set('fromCheckpoint', run.start);
+        params.set('toCheckpoint', run.end);
+    }
+    if (append && next) params.set(run.start ? 'after' : 'before', next);
+    const result = await get(path('/saved-queries/' + run.query.id + '?' + params));
+    if (request !== version) return;
+    el('saved-query-result').textContent = run.query.name + ' · ' + (run.start ? 'Between checkpoints' : 'Whole session');
+    el('saved-query-result').hidden = false;
+    el('session-events').hidden = false;
+    await renderEventResults(result, append, 'No captured activity matches this query.', Boolean(run.start));
 }
 
 function findingRow(list, group, label) {
@@ -560,11 +726,21 @@ async function inspect(event) {
     if (event.kind === 'request') {
         const data = event.data;
         const facts = element(eventDetail, 'dl');
-        for (const [label, value] of [['Method', data.method], ['URL', data.url], ['Status', data.status],
-            ['Timing', data.duration === undefined ? undefined : data.duration + ' ms'], ['Result', data.result], ['Page', data.pageUrl]]) {
+        for (const [label, value] of [['Capture source', trafficSourceName(event)], ['Method', data.method], ['URL', data.url], ['Status', data.status],
+            ['Timing', data.duration === undefined ? undefined : data.duration + ' ms'],
+            ['Transferred', Number.isFinite(data.encodedBytes) ? count(data.encodedBytes) + ' bytes' : undefined],
+            ['Result', data.result], ['Page', data.pageUrl]]) {
             if (value === undefined) continue;
             element(facts, 'dt', label);
             element(facts, 'dd', value);
+        }
+        if (event.match) {
+            element(eventDetail, 'p', 'Matched by method, URL and timing · ' + event.match.differenceMs + ' ms apart');
+            const links = element(eventDetail, 'ul');
+            for (const [label, id] of [['Open Observatron capture', event.match.chromeId], ['Open mitmproxy capture', event.match.proxyId]]) {
+                const link = element(element(links, 'li'), 'a', label);
+                link.href = eventLink(sessionId, id);
+            }
         }
         for (const [label, headers, body] of [['Request', data.requestHeaders, data.requestBody], ['Response', data.responseHeaders, data.responseBody]]) {
             const section = element(eventDetail, 'details');
@@ -589,6 +765,15 @@ async function inspect(event) {
     }
     element(eventDetail, 'pre', event.kind === 'note' ? event.data.text : JSON.stringify(event.data, null, 2));
     if (event.kind !== 'note') return;
+    if (isCheckpoint(event) && activeCheckpoint?.id !== event.id) {
+        const activity = element(eventDetail, 'button', 'Show activity since this note');
+        activity.type = 'button';
+        activity.addEventListener('click', () => {
+            filters.reset();
+            selectView('timeline', event).catch(showError);
+            el('checkpoint-title').focus();
+        });
+    }
     if (event.data.closingNote) element(eventDetail, 'p', 'Closing note · ' + event.data.closingNote);
     if (event.data.recentActivity?.events?.length) {
         const activity = element(eventDetail, 'details');
@@ -659,6 +844,41 @@ el('copy-key').addEventListener('click', async () => {
         setPairingStatus('Copy the selected key.');
     }
 });
+const mcpDialog = el('mcp-dialog');
+const mcpKey = el('mcp-key');
+const mcpShowKey = el('mcp-show-key');
+const mcpStatus = el('mcp-status');
+el('mcp-access').addEventListener('click', () => {
+    el('mcp-address').textContent = location.origin + '/mcp';
+    el('mcp-key-result').hidden = true;
+    mcpShowKey.hidden = false;
+    mcpStatus.textContent = '';
+    mcpDialog.showModal();
+});
+mcpDialog.addEventListener('close', () => { mcpKey.value = ''; });
+mcpShowKey.addEventListener('click', async () => {
+    mcpShowKey.disabled = true;
+    try {
+        const {url, key} = await (await api('mcp-access', {method: 'POST'})).json();
+        if (!mcpDialog.open) return;
+        el('mcp-address').textContent = url;
+        mcpKey.value = key;
+        el('mcp-key-result').hidden = false;
+        mcpShowKey.hidden = true;
+        mcpStatus.textContent = '';
+        el('mcp-copy-key').focus();
+    } catch (error) { mcpStatus.textContent = error.message; }
+    finally { mcpShowKey.disabled = false; }
+});
+el('mcp-copy-key').addEventListener('click', async () => {
+    try {
+        await navigator.clipboard.writeText(mcpKey.value);
+        mcpStatus.textContent = 'Read-only key copied.';
+    } catch {
+        mcpKey.select();
+        mcpStatus.textContent = 'Copy the selected key.';
+    }
+});
 el('refresh').addEventListener('click', refresh);
 el('search-more').addEventListener('click', event => {
     const button = event.currentTarget;
@@ -669,7 +889,76 @@ el('compare-form').addEventListener('change', updateCompareSubmit);
 el('compare-category').addEventListener('change', () => { if (activeComparison) renderComparisonFindings(activeComparison); });
 for (const button of views) button.addEventListener('click', () => selectView(button.dataset.view).catch(showError));
 filters.addEventListener('submit', event => { event.preventDefault(); loadEvents().catch(showError); });
-el('more').addEventListener('click', () => loadEvents(true).catch(showError));
+el('match-traffic').addEventListener('change', () => {
+    selectedEvent = undefined;
+    selectionVersion++;
+    eventDetail.hidden = true;
+    loadEvents().catch(showError);
+});
+el('more').addEventListener('click', () => {
+    if (view === 'saved-queries') loadSavedQueryResults(true).catch(error => showSavedQueryStatus(error.message, true));
+    else loadEvents(true).catch(showError);
+});
+queryChoice.addEventListener('change', showSavedQueryEditor);
+el('saved-query-kind').addEventListener('change', updateSavedQueryHttpFields);
+el('saved-query-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = el('save-query');
+    const query = selectedSavedQuery();
+    const definition = {name: el('saved-query-name').value, filters: {}, revision: query?.revision};
+    for (const field of savedQueryFields) {
+        const control = el('saved-query-' + field);
+        if (!control.disabled && control.value.trim()) {
+            definition.filters[field] = field === 'minBytes' ? control.valueAsNumber : control.value.trim();
+        }
+    }
+    button.disabled = true;
+    showSavedQueryStatus();
+    try {
+        const response = await api(query ? 'saved-queries/' + query.id : 'saved-queries', {
+            method: query ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(definition)
+        });
+        const saved = await response.json();
+        const queries = [...savedQueries.filter(item => item.id !== saved.id), saved];
+        queries.sort((a, b) => a.name.localeCompare(b.name));
+        renderSavedQueryChoices(queries, saved.id);
+        showSavedQueryStatus('Saved ' + saved.name + '.');
+    } catch (error) { showSavedQueryStatus(error.message, true); }
+    finally { button.disabled = false; }
+});
+el('delete-query').addEventListener('click', async event => {
+    const query = selectedSavedQuery();
+    if (!query || !confirm('Delete the saved query “' + query.name + '”?')) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await api('saved-queries/' + query.id + '?' + new URLSearchParams({revision: query.revision}), {method: 'DELETE'});
+        renderSavedQueryChoices(savedQueries.filter(item => item.id !== query.id));
+        showSavedQueryStatus('Query deleted.');
+    } catch (error) { showSavedQueryStatus(error.message, true); }
+    finally { button.disabled = false; }
+});
+for (const control of [queryScope, queryStart, queryEnd]) control.addEventListener('change', () => {
+    clearSavedQueryResults();
+    showSavedQueryStatus();
+    updateSavedQueryScope();
+    if (control === queryScope) loadQueryCheckpoints().catch(error => showSavedQueryStatus(error.message, true));
+});
+el('run-query-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (el('run-query').disabled) return;
+    const query = selectedSavedQuery();
+    clearSavedQueryResults();
+    showSavedQueryStatus();
+    savedQueryRun = queryScope.value === 'range' ? {query, start: queryStart.value, end: queryEnd.value} : {query};
+    loadSavedQueryResults().catch(error => showSavedQueryStatus(error.message, true));
+});
+el('view-checkpoint-note').addEventListener('click', () => inspect(activeCheckpoint).catch(showError));
+el('clear-checkpoint').addEventListener('click', () => {
+    filters.reset();
+    selectView('timeline').catch(showError);
+    views.find(button => button.dataset.view === 'timeline').focus();
+});
 el('triage-filters').addEventListener('submit', event => {
     event.preventDefault();
     loadTriage().catch(showError);
@@ -769,7 +1058,7 @@ async function refresh() {
             await loadSession();
             if (view === 'triage') {
                 if (!triageExtended && !document.querySelector('#triage-findings details[open]')) await loadTriage();
-            } else if (currentEvents.length <= 50) await loadEvents();
+            } else if (view !== 'saved-queries' && currentEvents.length <= 50) await loadEvents();
             if (requestedEvent) {
                 const id = requestedEvent;
                 requestedEvent = undefined;

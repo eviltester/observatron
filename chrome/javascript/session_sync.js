@@ -4,8 +4,7 @@ const syncAlarm = 'observatron-sync-retry';
 const syncStateKey = 'observatronSyncRecording';
 const syncStatusKey = 'observatronSyncStatus';
 const syncPairKey = 'observatronSyncPairing';
-const syncBodyLimit = 128 * 1024;
-const sensitiveSyncField = /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|password|passwd|pwd|passphrase|access[_-]?token|refresh[_-]?token|token|id[_-]?token|client[_-]?secret|secret|csrf[_-]?token|session[_-]?id|private[_-]?key)$/i;
+const {syncRedactText, syncRedactUrl, syncRedactValue, syncTextBody} = globalThis.observatronSyncRedaction;
 let syncPairing;
 let syncRecording;
 let syncRunId;
@@ -24,65 +23,6 @@ let syncRetryAfter = 0;
 let syncReady;
 let syncTransition = Promise.resolve();
 
-function syncRedactText(value) {
-    return value
-        .replace(/\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*[^\r\n]+/gi, '$1: [redacted]')
-        .replace(/\b(Bearer|Basic)\s+[\w.+/=~-]+/gi, '$1 [redacted]')
-        .replace(/(["']?)(password|passwd|pwd|passphrase|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|csrf[_-]?token|token|secret)\1(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^&\s,;<>}]+)/gi, '$1$2$1$3[redacted]');
-}
-
-function syncRedactUrl(value) {
-    try {
-        const url = new URL(value);
-        if (!/^https?:$/.test(url.protocol)) return syncRedactText(value);
-        let changed = Boolean(url.username || url.password);
-        url.username = '';
-        url.password = '';
-        for (const key of new Set(url.searchParams.keys())) {
-            if (sensitiveSyncField.test(key)) { url.searchParams.set(key, '[redacted]'); changed = true; }
-        }
-        const fragment = syncRedactText(url.hash);
-        if (fragment !== url.hash) { url.hash = fragment; changed = true; }
-        return changed ? url.href : value;
-    } catch { return syncRedactText(value); }
-}
-
-function syncRedactValue(value) {
-    if (Array.isArray(value)) return value.map(syncRedactValue);
-    if (typeof value === 'string') return /^https?:\/\//i.test(value) ? syncRedactUrl(value) : syncRedactText(value);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
-        [key, sensitiveSyncField.test(key) ? '[redacted]' : syncRedactValue(entry)]));
-}
-
-function syncTextBody(text, mime, enabled, encoded = false) {
-    if (!enabled) return {state: 'disabled'};
-    if (encoded || !(mime && /^(?:text\/|application\/(?:[a-z0-9.-]+\+)?(?:json|xml|javascript|graphql|x-www-form-urlencoded)(?:\s*;|$))/i.test(mime))) {
-        return {state: 'omitted'};
-    }
-    if (typeof text !== 'string') return {state: 'unavailable'};
-    let redacted = text;
-    if (/json/i.test(mime)) {
-        try {
-            const parsed = JSON.parse(text);
-            const original = JSON.stringify(parsed);
-            const cleaned = JSON.stringify(syncRedactValue(parsed));
-            if (cleaned !== original) redacted = cleaned;
-        } catch { redacted = syncRedactText(text); }
-    } else if (/x-www-form-urlencoded/i.test(mime)) {
-        const fields = new URLSearchParams(text);
-        for (const key of new Set(fields.keys())) {
-            if (sensitiveSyncField.test(key)) fields.set(key, '[redacted]');
-        }
-        const cleaned = fields.toString();
-        if (cleaned !== new URLSearchParams(text).toString()) redacted = cleaned;
-        else redacted = syncRedactText(text);
-    } else redacted = syncRedactText(text);
-    const bytes = new TextEncoder().encode(redacted);
-    return {state: bytes.length > syncBodyLimit ? 'truncated' : (redacted !== text ? 'redacted' : 'retained'),
-        redacted: redacted !== text, text: new TextDecoder().decode(bytes.slice(0, syncBodyLimit))};
-}
-
 function syncStatus() {
     const session = sessions.at(-1);
     const target = sessionSyncTarget(session);
@@ -90,7 +30,9 @@ function syncStatus() {
     return {paired: Boolean(syncPairing), origin: syncPairing?.origin, connection: syncConnection, error: syncFailure,
         pending: syncUsage.count, bytes: syncUsage.bytes, state, sessionId: syncRecording?.sessionId,
         currentSession: session && {id: session.id, name: session.name},
+        saveEventFiles: target ? sessionSavesEventFiles(session) : undefined,
         canStart: Boolean(syncPairing && session && (!target || state === 'paused')),
+        proxy: {...syncProxyPreferences, ...syncProxyStatus},
         lastSynced: syncLastSaved};
 }
 
@@ -159,6 +101,7 @@ async function handleSyncStorageFailure(error, target) {
         syncRecording = paused;
         await chrome.storage.local.set({[syncStateKey]: paused}).catch(() => {});
         await refreshSyncedCapture().catch(() => {});
+        void refreshSyncProxy();
     }
     publishSyncStatus();
 }
@@ -242,6 +185,7 @@ async function flushSyncOutbox() {
                     const result = await syncRequest(pairing, 'events', {method: 'POST', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({events: batch.map(item => ({...item.event, sequence: item.sequence}))})});
                     if (result.accepted !== batch.length) throw new Error('The server did not acknowledge the batch.');
+                    if (syncProxyPreferences.enabled && batch.some(item => item.event.kind === 'session')) void refreshSyncProxy();
                 } else {
                     const {sessionId, id, blob} = first;
                     const chunkSize = pairing.chunkSize;
@@ -285,7 +229,7 @@ function sessionSyncTarget(session) {
 function sessionSyncPayload(session, recording) {
     const {name, charter, startDate, startedAt, environment} = session;
     return {name, charter, startDate, startedAt, environment, state: recording.state,
-        captureBodies: recording.captureBodies, endedAt: recording.endedAt};
+        captureBodies: recording.captureBodies, saveEventFiles: sessionSavesEventFiles(session), endedAt: recording.endedAt};
 }
 
 async function writeSyncedSession(session, state) {
@@ -293,10 +237,10 @@ async function writeSyncedSession(session, state) {
     return recordSyncedEvent('session', payload, {id: state.sessionId}, state);
 }
 
-async function newSyncTarget(enabled, captureBodies) {
+async function newSyncTarget(enabled, captureBodies, saveEventFiles) {
     await restoreSessionSync();
     if (enabled && syncPairing) return {sessionId: crypto.randomUUID(), serverId: syncPairing.serverId,
-        captureBodies: captureBodies !== false};
+        captureBodies: captureBodies !== false, saveEventFiles: saveEventFiles === true};
 }
 
 async function switchSyncedSession(previous, session) {
@@ -306,6 +250,7 @@ async function switchSyncedSession(previous, session) {
         if (!target) {
             syncRecording = undefined;
             await chrome.storage.local.remove(syncStateKey);
+            await refreshSyncProxy();
             publishSyncStatus();
             return;
         }
@@ -315,6 +260,7 @@ async function switchSyncedSession(previous, session) {
         await chrome.storage.local.set({[syncStateKey]: recording});
         syncRecording = recording;
         await refreshSyncedCapture();
+        if (syncProxyPreferences.enabled) void refreshSyncProxy();
         publishSyncStatus();
     });
 }
@@ -339,6 +285,8 @@ async function changeSyncRecording(session, action) {
         syncDetachedTabs.clear();
     }
     await refreshSyncedCapture();
+    if (state !== 'recording') await refreshSyncProxy();
+    else if (syncProxyPreferences.enabled) void refreshSyncProxy();
     publishSyncStatus();
 }
 
@@ -373,7 +321,8 @@ function restoreSessionSync() {
             syncPairing = stored[syncPairKey];
             syncRecording = stored[syncStateKey];
             syncClientId = stored.observatronSyncClientId;
-            if (!syncPairing) { publishSyncStatus(); return; }
+            await restoreSyncProxy();
+            if (!syncPairing) { await refreshSyncProxy(); publishSyncStatus(); return; }
             if (!syncClientId) {
                 syncClientId = crypto.randomUUID();
                 await chrome.storage.local.set({observatronSyncClientId: syncClientId});
@@ -398,6 +347,7 @@ function restoreSessionSync() {
             }
             await chrome.alarms.create(syncAlarm, {periodInMinutes: 0.5});
             scheduleSyncFlush();
+            if (syncProxyPreferences.enabled || syncProxyLease) void refreshSyncProxy();
             publishSyncStatus();
         })().catch(error => handleSyncStorageFailure(error, syncRecording));
     }
@@ -435,7 +385,17 @@ async function pairSyncServer(address, key) {
 async function handleSyncUi(request) {
     await restoreSessionSync();
     if (request.action === 'pair') await pairSyncServer(request.origin, request.key);
-    if (request.action === 'retry') await flushSyncOutbox();
+    if (request.action === 'retry') {
+        await flushSyncOutbox();
+        await refreshSyncProxy();
+    }
+    if (request.action === 'proxy') await updateSyncProxyPreferences(request);
+    if (request.action === 'event-files') {
+        const write = sessionWrite.then(() => queueSyncTransition(() => setSessionEventFiles(request)));
+        sessionWrite = write.catch(() => {});
+        await write;
+        publishSyncStatus();
+    }
     if (request.action === 'start') {
         const write = sessionWrite.then(async () => {
             const status = syncStatus();
@@ -487,7 +447,8 @@ function syncReview(review, tabId, report) {
 }
 
 chrome.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name === syncAlarm) void optionsReady.then(restoreSessionSync).then(flushSyncOutbox);
+    if (alarm.name === syncAlarm) void optionsReady.then(restoreSessionSync).then(() =>
+        Promise.all([flushSyncOutbox(), refreshSyncProxy()]));
 });
 
 globalThis.observatronSync = {

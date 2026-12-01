@@ -60,7 +60,14 @@ function refreshSyncedTab(tabId, url, provisional = false) {
 }
 
 function saveSyncedRequest(session, run, entry) {
+    if (!syncSendsChromeTraffic()) return;
     return recordSyncedEvent('request', {...entry.data}, {id: entry.id, time: entry.time, tabId: session.tabId}, run.target);
+}
+
+function resetSyncedRequests() {
+    for (const session of captureSessions.values()) {
+        if (session.syncCapture) session.syncCapture = {...session.syncCapture, requests: new Map()};
+    }
 }
 
 function endSyncedRequests(session, reason, prefix) {
@@ -85,7 +92,7 @@ function saveSyncedResponse(entry, response) {
 
 function syncNetworkEvent(session, source, method, params, key) {
     const run = session.syncCapture;
-    if (!run || !syncTarget(session.pageUrl) || run.target !== syncRecording) return;
+    if (!run || !syncSendsChromeTraffic() || !syncTarget(session.pageUrl) || run.target !== syncRecording) return;
     const entry = run.requests.get(key);
     if (method === 'Network.requestWillBeSent') {
         if (entry && params.redirectResponse) {
@@ -105,7 +112,7 @@ function syncNetworkEvent(session, source, method, params, key) {
         const request = params.request;
         if (!/^https?:\/\//i.test(request.url) || new URL(request.url).origin === syncPairing?.origin) return;
         const next = {id: crypto.randomUUID(), time: Number.isFinite(params.wallTime) ? params.wallTime * 1000 : Date.now(),
-            started: params.timestamp, data: {url: syncRedactUrl(request.url), pageUrl: syncRedactUrl(session.pageUrl),
+            started: params.timestamp, data: {source: 'chrome', url: syncRedactUrl(request.url), pageUrl: syncRedactUrl(session.pageUrl),
                 frame: params.frameId, resourceType: params.type, method: request.method, result: 'Pending',
                 requestHeaders: syncRedactValue(request.headers || {}),
                 requestBody: {state: run.target.captureBodies ? 'unavailable' : 'disabled'},

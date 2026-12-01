@@ -35,6 +35,7 @@ function buildOptionsUI(containerId) {
             <legend>Session syncing</legend>
             <p data-sync-status role="status"></p>
             <label data-sync-bodies hidden><input type="checkbox" checked> Capture HTTP text bodies</label>
+            <label data-sync-event-files hidden><input type="checkbox"> Also save event files</label>
             <div class="control-row">
                 <button type="button" data-sync-control="start" disabled>Start session syncing</button>
                 <button type="button" data-sync-control="pause" title="Pause automatic capture. Saved notes and pending uploads can still sync." disabled>Pause session syncing</button>
@@ -43,10 +44,31 @@ function buildOptionsUI(containerId) {
             </div>
             <p data-sync-error role="alert" hidden></p>
         </fieldset>
+        <form data-proxy-settings>
+            <fieldset class="session-sync-controls">
+                <legend>Traffic source</legend>
+                <label><input name="enabled" type="checkbox"> Use mitmproxy for traffic</label>
+                <p>Use a separate Chrome profile for testing to keep traffic from your everyday tabs and web apps out of the capture. The proxy applies to the regular tabs in this profile.</p>
+                <div data-proxy-mode hidden>
+                    <label>mitmproxy capture mode
+                        <select name="mode">
+                            <option value="import">Import after capture</option>
+                            <option value="live">Collect traffic live</option>
+                        </select>
+                    </label>
+                    <label><input name="sendChromeTraffic" type="checkbox"> Also send traffic from Observatron</label>
+                    <p>Observatron’s Traffic and Network Errors monitors keep running either way.</p>
+                </div>
+                <button type="submit">Apply traffic settings</button>
+                <p data-proxy-status role="status"></p>
+                <p data-proxy-error role="alert" hidden></p>
+            </fieldset>
+        </form>
         <dialog id="pair-session-prompt" aria-labelledby="pair-session-title" aria-describedby="pair-session-summary">
             <h2 id="pair-session-title">Start syncing the current session?</h2>
             <p id="pair-session-summary"></p>
             <label data-prompt-bodies><input type="checkbox" checked> Capture HTTP text bodies</label>
+            <label data-prompt-event-files><input type="checkbox"> Also save event files</label>
             <p data-prompt-error role="alert" hidden></p>
             <form method="dialog" class="control-row">
                 <button type="submit" autofocus>Not now</button>

@@ -56,14 +56,10 @@ function getUpdatedRect(selector, tabId, callback, scope) {
       if (!element?.isConnected) return null;
       element.scrollIntoView({block: 'center', inline: 'center'});
 
-      return new Promise(resolve => {
-        setTimeout(() => {
+      function measure() {
           if (!element.isConnected || (frame && !frame.isConnected) ||
               (scope && (window.location.href !== scope.pageUrl || element.ownerDocument.URL !== scope.elementUrl)) ||
-              getComputedStyle(element).visibility !== 'visible') {
-            resolve(null);
-            return;
-          }
+              getComputedStyle(element).visibility !== 'visible') return null;
 
           const rect = element.getBoundingClientRect();
           const frameRect = frame?.getBoundingClientRect();
@@ -75,15 +71,24 @@ function getUpdatedRect(selector, tabId, callback, scope) {
           const top = Math.max(0, frameTop, frameTop + rect.top);
           const right = Math.min(window.innerWidth, frameRight, frameLeft + rect.right);
           const bottom = Math.min(window.innerHeight, frameBottom, frameTop + rect.bottom);
-          const scale = window.devicePixelRatio;
-          if (right <= left || bottom <= top) {
-            resolve(null);
-            return;
+          return right > left && bottom > top ? {left, top, right, bottom} : null;
+      }
+
+      return new Promise(resolve => {
+        setTimeout(() => {
+          const bounds = measure();
+          if (!bounds) { resolve(null); return; }
+          if (scope?.recordingId) {
+            const entry = {id: scope.recordingId, measure};
+            globalThis.observatronElementRecording = entry;
+            setTimeout(() => {
+              if (globalThis.observatronElementRecording === entry) delete globalThis.observatronElementRecording;
+            }, 10000);
           }
-          resolve({
-            left: Math.round(left * scale), top: Math.round(top * scale),
-            width: Math.round((right - left) * scale), height: Math.round((bottom - top) * scale)
-          });
+          const {left, top, right, bottom} = bounds;
+          const scale = window.devicePixelRatio;
+          resolve({left: Math.round(left * scale), top: Math.round(top * scale),
+            width: Math.round((right - left) * scale), height: Math.round((bottom - top) * scale)});
         }, 300);
       });
     },

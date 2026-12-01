@@ -103,6 +103,36 @@ describe('worker_screenshot_utils.js', () => {
       expect(mockCallback).toHaveBeenCalledWith(mockResult)
     })
 
+    it('tracks the original recording element as it moves and stops measuring it after removal', async () => {
+      const element = document.createElement('button')
+      element.id = 'recording-target'
+      element.style.visibility = 'visible'
+      element.scrollIntoView = vi.fn()
+      element.getBoundingClientRect = vi.fn(() => ({left: 10, top: 20, right: 110, bottom: 50}))
+      document.body.append(element)
+      const scope = {pageUrl: location.href, elementUrl: location.href, recordingId: 'recording'}
+      chrome.scripting.executeScript.mockImplementation(({func, args}, complete) => {
+        void Promise.resolve(func(...args)).then(result => complete([{result, documentId: 'document'}]))
+      })
+      vi.useFakeTimers()
+      try {
+        const callback = vi.fn()
+        getUpdatedRect('#recording-target', 123, callback, scope)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({width: 100}), undefined, 'document')
+        const target = globalThis.observatronElementRecording
+        expect(target.measure()).toMatchObject({left: 10, top: 20})
+        element.getBoundingClientRect.mockReturnValue({left: 30, top: 40, right: 130, bottom: 70})
+        expect(target.measure()).toMatchObject({left: 30, top: 40})
+        element.remove()
+        expect(target.measure()).toBeNull()
+      } finally {
+        element.remove()
+        delete globalThis.observatronElementRecording
+        vi.useRealTimers()
+      }
+    })
+
     it('should sanitize returned rect coordinates', () => {
       const mockCallback = vi.fn()
       const mockResult = { left: 10, top: 20, width: 100, height: 50 }

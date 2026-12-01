@@ -26,6 +26,11 @@ describe('note_parser.js - getSpecialNoteTypeFromString', () => {
         expect(result.text).toBe('implement feature X')
     })
 
+    it('uses a leading asterisk followed by whitespace to mark a checkpoint', () => {
+        expect(getSpecialNoteTypeFromString('* before checkout')).toEqual({type: 'checkpoint', text: 'before checkout'})
+        expect(getSpecialNoteTypeFromString('**before checkout**')).toEqual({type: 'note', text: '**before checkout**'})
+    })
+
     it('should treat plain text as note type', () => {
         const result = getSpecialNoteTypeFromString('regular note text')
         expect(result.type).toBe('note')

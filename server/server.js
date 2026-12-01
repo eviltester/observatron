@@ -14,6 +14,9 @@ import { prepareSessionImport } from './session_import.js';
 import { createSyncHealth } from './sync_health.js';
 import { collectSessionTriage, triageCategories } from './session_triage.js';
 import { compareIssueGroups, searchExcerpt } from './session_query.js';
+import { createProxyCapture } from './proxy_capture.js';
+import { createMatchedTraffic } from './traffic_matching.js';
+import { createReadOnlyMcp } from './read_only_mcp.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
@@ -47,6 +50,33 @@ async function readJson(request, limit = batchSize) {
     const buffer = await readBytes(request, limit);
     try { return JSON.parse(buffer.toString('utf8')); }
     catch { fail(400, 'Invalid JSON.'); }
+}
+
+function savedQueryInput(input) {
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    if (!name || name.length > 100) fail(400, 'Enter a query name of up to 100 characters.');
+    const filters = {};
+    for (const [key, limit] of [['q', 500], ['url', 2048], ['kind', 20], ['status', 3]]) {
+        const value = input.filters?.[key];
+        if (value === undefined || value === '') continue;
+        if (typeof value !== 'string' || value.trim().length > limit) fail(400, 'Check the query filters.');
+        if (value.trim()) filters[key] = value.trim();
+    }
+    if (filters.kind && !kinds.has(filters.kind)) fail(400, 'Choose a valid event type.');
+    if (filters.status) {
+        filters.status = filters.status.toLowerCase();
+        if (!/^[1-5](?:\d{2}|xx)$/.test(filters.status)) fail(400, 'Enter an HTTP status like 404 or 5xx.');
+    }
+    const minBytes = input.filters?.minBytes;
+    if (minBytes !== undefined) {
+        if (!Number.isSafeInteger(minBytes) || minBytes < 0) fail(400, 'Enter a whole number of bytes.');
+        filters.minBytes = minBytes;
+    }
+    if (filters.status || minBytes !== undefined) {
+        if (filters.kind && filters.kind !== 'request') fail(400, 'HTTP filters apply to HTTP requests.');
+        filters.kind = 'request';
+    }
+    return {name, filters};
 }
 
 function identical(a, b) {
@@ -154,7 +184,7 @@ function reportHtml(session, notes, evidenceLinks) {
         '<h2>Environment</h2><dl>' + environment + '</dl><h2>Notes</h2>' + articles + '</main></html>';
 }
 
-export async function startObservatronServer({port = 37685, dataDir = join(homedir(), '.observatron-server')} = {}) {
+export async function startObservatronServer({port = 37685, dataDir = join(homedir(), '.observatron-server'), mitmdump} = {}) {
     await mkdir(dataDir, {recursive: true});
     const configFile = join(dataDir, 'pairing.json');
     let stored;
@@ -164,8 +194,9 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     }
     const config = stored?.trim() ? JSON.parse(stored.trim()) ?? {} : {};
     if (typeof config !== 'object' || Array.isArray(config)) throw new Error('Pairing configuration must be a JSON object.');
-    if (!uuid.test(config.serverId)) {
-        config.serverId = randomUUID();
+    if (!uuid.test(config.serverId) || !pairingKeyPattern.test(config.mcpKey ?? '')) {
+        if (!uuid.test(config.serverId)) config.serverId = randomUUID();
+        if (!pairingKeyPattern.test(config.mcpKey ?? '')) config.mcpKey = randomBytes(32).toString('hex');
         await writeFile(configFile, JSON.stringify(config), {mode: 0o600});
     }
     let pairingKey = typeof config.key === 'string' && pairingKeyPattern.test(config.key) ? config.key : undefined;
@@ -226,16 +257,63 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         CREATE INDEX IF NOT EXISTS session_archives ON archives(session_id, archived_at DESC);
         CREATE TABLE IF NOT EXISTS restored_sessions (session_id TEXT PRIMARY KEY, hash TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS restored_hash ON restored_sessions(hash);
+        CREATE TABLE IF NOT EXISTS saved_queries (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, filters TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS staged_proxy_requests (
+            session_id TEXT NOT NULL, id TEXT NOT NULL, time REAL NOT NULL, url TEXT NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(session_id, id)
+        );
     `);
     const getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
     const syncHealth = createSyncHealth(db);
     const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
+    const getSavedQuery = db.prepare('SELECT * FROM saved_queries WHERE id = ?');
+    const listMatchedTraffic = createMatchedTraffic(db, publicEvent);
     const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
     const getRestored = db.prepare('SELECT 1 FROM restored_sessions WHERE session_id = ?');
     const triageEvents = db.prepare("SELECT * FROM events WHERE session_id=? AND kind IN ('request','console','review','finding','note') ORDER BY time DESC, rowid DESC");
     const attachmentLocks = new Map();
     const archiving = new Set();
     const imports = new Map();
+    const stageProxyRequest = db.prepare('INSERT OR IGNORE INTO staged_proxy_requests VALUES (?, ?, ?, ?, ?)');
+    const hasStagedProxyRequests = db.prepare('SELECT 1 FROM staged_proxy_requests WHERE session_id = ? LIMIT 1');
+    const storeProxyRequest = db.prepare(`INSERT OR IGNORE INTO events (session_id, id, sequence, time, kind, url, search, data)
+        VALUES (?, ?, 1, ?, 'request', ?, ?, ?)`);
+    function importProxyRequests(sessionId) {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            db.prepare(`INSERT OR IGNORE INTO events (session_id, id, sequence, time, kind, url, search, data)
+                SELECT p.session_id, p.id, 1, p.time, 'request', p.url, p.data, p.data
+                FROM staged_proxy_requests p JOIN sessions s ON s.id = p.session_id
+                WHERE p.session_id = ? AND s.deleted = 0 ORDER BY p.time`).run(sessionId);
+            db.prepare('DELETE FROM staged_proxy_requests WHERE session_id = ?').run(sessionId);
+            db.exec('COMMIT');
+        } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+    for (const row of db.prepare('SELECT DISTINCT session_id FROM staged_proxy_requests').all()) importProxyRequests(row.session_id);
+    const proxyCapture = createProxyCapture({
+        command: mitmdump,
+        store(event, staged) {
+            const data = JSON.stringify(event.data);
+            const values = [event.sessionId, event.id, event.time, event.data.url, data];
+            if (staged) stageProxyRequest.run(...values);
+            else storeProxyRequest.run(...values, data);
+        },
+        importStaged: importProxyRequests,
+        reportError(id, message) {
+            const data = JSON.stringify({title: 'mitmproxy capture gap', detail: message});
+            try {
+                db.prepare(`INSERT INTO events (session_id, id, sequence, time, kind, search, data)
+                    VALUES (?, ?, 1, ?, 'capture-gap', ?, ?)`).run(id, randomUUID(), Date.now(), data, data);
+            } catch (error) {
+                console.warn('Could not save the mitmproxy capture gap:', error.code);
+            }
+        }
+    });
     await Promise.all(db.prepare('SELECT id FROM sessions WHERE deleted = 1').all().map(({id}) =>
         rm(join(files, id), {recursive: true, force: true}).catch(error => console.warn('Could not remove old evidence:', error.message))));
 
@@ -280,11 +358,66 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return JSON.parse(row.data);
     }
 
-    function listEvents(id, params) {
+    function readCheckpoint(sessionId, id) {
+        const checkpoint = getEvent.get(sessionId, id);
+        if (checkpoint?.kind !== 'note' || JSON.parse(checkpoint.data).type !== 'checkpoint') {
+            fail(404, 'Checkpoint note not found in this session.');
+        }
+        return checkpoint;
+    }
+
+    function readSavedQuery(id) {
+        const row = getSavedQuery.get(id);
+        if (!row) fail(404, 'Saved query not found.');
+        return {...row, filters: JSON.parse(row.filters)};
+    }
+
+    function writeSavedQuery(id, input) {
+        const {name, filters} = savedQueryInput(input);
+        if (id) {
+            const current = readSavedQuery(id);
+            if (current.revision !== input.revision) fail(409, 'This query changed. Reopen Saved Queries and try again.');
+        }
+        const existing = db.prepare('SELECT id FROM saved_queries WHERE name = ?').get(name);
+        if (existing && existing.id !== id) {
+            fail(409, 'A saved query already uses that name.');
+        }
+        const queryId = id ?? randomUUID();
+        db.prepare(`INSERT INTO saved_queries (id, name, filters) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE
+            SET name=excluded.name, filters=excluded.filters, revision=saved_queries.revision + 1`)
+            .run(queryId, name, JSON.stringify(filters));
+        return readSavedQuery(queryId);
+    }
+
+    function listEvents(id, params, {checkpointsOnly = false, summaries = false, checkpoint, untilCheckpoint, status, minBytes} = {}) {
         const filters = ['session_id = ?'];
         const values = [id];
+        const checkpointTab = checkpoint?.tab && (!untilCheckpoint || checkpoint.tab === untilCheckpoint.tab) ? checkpoint.tab : null;
+        const trafficSource = params.get('source');
+        if (['chrome', 'mitmproxy'].includes(trafficSource)) {
+            filters.push("kind = 'request' AND coalesce(json_extract(data, '$.source'), 'chrome') = ?");
+            values.push(trafficSource);
+        }
+        if (checkpointsOnly) filters.push("kind = 'note' AND json_extract(data, '$.type') = 'checkpoint'");
+        if (checkpoint) {
+            filters.push('(time > ? OR (time = ? AND rowid > ?))');
+            values.push(checkpoint.time, checkpoint.time, checkpoint.rowid);
+        }
+        if (untilCheckpoint) {
+            filters.push('(time < ? OR (time = ? AND rowid < ?))');
+            values.push(untilCheckpoint.time, untilCheckpoint.time, untilCheckpoint.rowid);
+        }
+        if (status) {
+            const start = status.endsWith('xx') ? Number(status[0]) * 100 : Number(status);
+            filters.push("json_extract(data, '$.status') BETWEEN ? AND ?");
+            values.push(start, status.endsWith('xx') ? start + 99 : start);
+        }
+        if (minBytes !== undefined) {
+            filters.push("json_type(data, '$.encodedBytes') IN ('integer', 'real') AND json_extract(data, '$.encodedBytes') >= ?");
+            values.push(minBytes);
+        }
         for (const [name, column] of [['kind', 'kind'], ['tab', 'tab'], ['url', 'url'], ['q', 'search']]) {
-            const value = params.get(name);
+            const value = (name === 'tab' && checkpointTab) || params.get(name);
             if (!value) continue;
             if (name === 'url') {
                 filters.push("(instr(lower(url), lower(?)) > 0 OR instr(lower(json_extract(data, '$.pageUrl')), lower(?)) > 0)");
@@ -298,18 +431,24 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             const value = Number(params.get(name));
             if (params.has(name) && Number.isFinite(value)) { filters.push(condition); values.push(value); }
         }
-        const before = params.get('before')?.split(',').map(Number);
-        if (before?.length === 2 && before.every(Number.isFinite)) {
-            filters.push('(time < ? OR (time = ? AND rowid < ?))');
-            values.push(before[0], before[0], before[1]);
+        const cursor = params.get(checkpoint ? 'after' : 'before')?.split(',').map(Number);
+        if (cursor?.length === 2 && cursor.every(Number.isFinite)) {
+            const compare = checkpoint ? '>' : '<';
+            filters.push(`(time ${compare} ? OR (time = ? AND rowid ${compare} ?))`);
+            values.push(cursor[0], cursor[0], cursor[1]);
         }
         const limit = Math.max(1, Math.min(200, Math.floor(Number(params.get('limit'))) || 50));
-        const rows = db.prepare('SELECT * FROM events WHERE ' + filters.join(' AND ') + ' ORDER BY time DESC, rowid DESC LIMIT ?')
+        const order = checkpoint ? 'time ASC, rowid ASC' : 'time DESC, rowid DESC';
+        const rows = db.prepare('SELECT * FROM events WHERE ' + filters.join(' AND ') + ' ORDER BY ' + order + ' LIMIT ?')
             .all(...values, limit + 1);
         const more = rows.length > limit;
         const timeline = rows.slice(0, limit);
         const last = timeline.at(-1);
-        return {events: timeline.map(publicEvent), next: more ? last.time + ',' + last.rowid : null};
+        const events = timeline.map(row => {
+            const event = publicEvent(row);
+            return summaries ? {id: event.id, title: event.title, time: event.time, tab: event.tab} : event;
+        });
+        return {events, next: more ? last.time + ',' + last.rowid : null};
     }
 
     function publicEvent(row) {
@@ -317,6 +456,30 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         event.title = titleFor(event);
         if (event.kind === 'attachment') event.ready = Boolean(getUpload.get(row.session_id, row.id)?.complete);
         return event;
+    }
+
+    function runSavedQuery(sessionId, id, params) {
+        const query = readSavedQuery(id);
+        if (params.has('revision') && Number(params.get('revision')) !== query.revision) {
+            fail(409, 'This query changed. Reopen Saved Queries and try again.');
+        }
+        const start = params.get('fromCheckpoint');
+        const end = params.get('toCheckpoint');
+        if ((params.has('fromCheckpoint') || params.has('toCheckpoint')) && (!start || !end)) {
+            fail(400, 'Choose both checkpoints.');
+        }
+        const checkpoint = start ? readCheckpoint(sessionId, start) : undefined;
+        const untilCheckpoint = end ? readCheckpoint(sessionId, end) : undefined;
+        if (checkpoint && (checkpoint.time > untilCheckpoint.time ||
+            (checkpoint.time === untilCheckpoint.time && checkpoint.rowid >= untilCheckpoint.rowid))) {
+            fail(400, 'Choose an end checkpoint after the start checkpoint.');
+        }
+        const {status, minBytes, ...filters} = query.filters;
+        const search = new URLSearchParams(filters);
+        for (const key of ['before', 'after', 'limit']) {
+            if (params.has(key)) search.set(key, params.get(key));
+        }
+        return listEvents(sessionId, search, {checkpoint, untilCheckpoint, status, minBytes});
     }
 
     function triageSummary(sessionId, group) {
@@ -396,6 +559,78 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return {baseline: describe(baselineId, baseline, before), candidate: describe(candidateId, candidate, after),
             categories: triageCategories, changes: compareIssueGroups(before.groups, after.groups)};
     }
+
+    function describeSession(id, session = readSession(id)) {
+        const tabs = db.prepare('SELECT DISTINCT tab FROM events WHERE session_id=? AND tab IS NOT NULL ORDER BY tab').all(id);
+        const totals = db.prepare('SELECT kind, count(*) AS total FROM events WHERE session_id=? GROUP BY kind').all(id);
+        return {...session, id, imported: Boolean(getRestored.get(id)), syncHealth: syncHealth.summary(id),
+            proxyCapture: proxyCapture.status(id), tabs: tabs.map(row => row.tab),
+            totals: Object.fromEntries(totals.map(({kind, total}) => [kind, total]))};
+    }
+
+    function savedQueries() {
+        const rows = db.prepare('SELECT * FROM saved_queries ORDER BY name').all();
+        return {queries: rows.map(row => ({...row, filters: JSON.parse(row.filters)}))};
+    }
+
+    const mcpParams = values => new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined));
+    const summaryResults = result => ({...result, events: result.events.map(({id, kind, time, tab, title, data}) =>
+        ({id, kind, time, tab, title, url: data.url, pageUrl: data.pageUrl}))});
+    const serveMcp = createReadOnlyMcp({
+        sessions({limit, offset}) {
+            const rows = db.prepare("SELECT id, data FROM sessions WHERE deleted = 0 ORDER BY json_extract(data, '$.startedAt') DESC, id LIMIT ? OFFSET ?")
+                .all(limit + 1, offset);
+            return {sessions: rows.slice(0, limit).map(row => {
+                const {name, state, startedAt, environment} = JSON.parse(row.data);
+                return {id: row.id, name, state, startedAt, environment};
+            }), nextOffset: rows.length > limit ? offset + limit : null};
+        },
+        session: ({sessionId}) => describeSession(sessionId),
+        timeline({sessionId, afterCheckpoint, ...values}) {
+            readSession(sessionId);
+            const checkpoint = afterCheckpoint ? readCheckpoint(sessionId, afterCheckpoint) : undefined;
+            return summaryResults(listEvents(sessionId, mcpParams(values), {checkpoint}));
+        },
+        search: ({sessionId, ...values}) => searchSessions(mcpParams({...values, session: sessionId})),
+        event({sessionId, eventId, includeBodies, bodyOffset}) {
+            readSession(sessionId);
+            const row = getEvent.get(sessionId, eventId);
+            if (!row) fail(404, 'Timeline entry not found.');
+            const event = publicEvent(row);
+            if (event.kind === 'request') {
+                for (const field of ['requestBody', 'responseBody']) {
+                    if (!event.data[field]) continue;
+                    const {text, ...metadata} = event.data[field];
+                    event.data[field] = metadata;
+                    if (typeof text !== 'string') continue;
+                    metadata.capturedCharacters = text.length;
+                    if (includeBodies) {
+                        const end = bodyOffset + 8000;
+                        metadata.text = text.slice(bodyOffset, end);
+                        metadata.nextOffset = end < text.length ? end : null;
+                    }
+                }
+            }
+            const origin = 'http://' + host();
+            return {...event, dashboardUrl: origin + '/session/' + sessionId + '?' + new URLSearchParams({event: eventId}),
+                attachmentUrl: event.ready ? origin + '/api/v1/sessions/' + sessionId + '/attachments/' + eventId : undefined};
+        },
+        compare(values) {
+            const result = compareSessions(mcpParams(values));
+            const counts = Object.fromEntries(Object.entries(result.changes).map(([name, groups]) => [name, groups.length]));
+            const changes = Object.fromEntries(Object.entries(result.changes).map(([name, groups]) => [name, groups.slice(0, 20)]));
+            return {...result, counts, changes};
+        },
+        checkpoints({sessionId, ...values}) {
+            readSession(sessionId);
+            return listEvents(sessionId, mcpParams(values), {checkpointsOnly: true, summaries: true});
+        },
+        savedQueries,
+        query({sessionId, queryId, ...values}) {
+            readSession(sessionId);
+            return summaryResults(runSavedQuery(sessionId, queryId, mcpParams(values)));
+        }
+    });
 
     function withSessionFiles(id, action) {
         const op = (attachmentLocks.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
@@ -517,6 +752,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             }
             const data = readSession(sessionId);
             if (data.state !== 'finished') fail(409, 'Finish this session and let its uploads complete before archiving it.');
+            if (proxyCapture.active(sessionId)) fail(409, 'Wait for the proxy capture to finish importing before archiving this session.');
+            if (hasStagedProxyRequests.get(sessionId)) fail(409, 'Restart Observatron Server to import staged proxy traffic before archiving.');
             const pending = syncHealth.summary(sessionId).pending;
             if (pending?.entries || pending?.files) fail(409, 'Wait for the extension to send the pending uploads for this session.');
             const assets = db.prepare("SELECT id, data FROM events WHERE session_id=? AND kind='attachment'").all(sessionId);
@@ -654,8 +891,20 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 return json(response, {success: true});
             }
             const bearer = Boolean(pairingKey && identical(request.headers.authorization, 'Bearer ' + pairingKey));
+            const mcpBearer = identical(request.headers.authorization, 'Bearer ' + config.mcpKey);
             const dashboard = !extensionOrigin && !['cross-site', 'same-site'].includes(request.headers['sec-fetch-site']) &&
                 request.headers.cookie?.split(';').some(value => identical(value.trim(), dashboardCookie));
+            if (pathname === '/mcp') {
+                if (origin && !localDashboard) fail(403, 'MCP is available on the local server only.');
+                if (!mcpBearer) {
+                    response.setHeader('WWW-Authenticate', 'Bearer realm="Observatron MCP"');
+                    fail(401, 'Use the read-only MCP key from the local dashboard.');
+                }
+                return await serveMcp(request, response, method === 'POST' ? await readJson(request, 128 * 1024) : undefined);
+            }
+            if (pathname === '/api/v1/mcp-access' && method === 'POST' && dashboard && localDashboard) {
+                return json(response, {url: localOrigin + '/mcp', key: config.mcpKey});
+            }
             if (method === 'POST' && pathname === '/api/v1/pairing') {
                 if (!localDashboard) fail(403, 'Open the local dashboard to manage pairing.');
                 if (!dashboard) fail(401, 'Open the local dashboard to manage pairing.');
@@ -663,7 +912,9 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 if (!pairingKey && generate !== true) fail(409, 'Generate a pairing key first.');
                 return json(response, {key: generate === true ? await generatePairingKey() : pairingKey});
             }
-            if (!bearer && !dashboard) fail(401, 'Sign in to Observatron Server.');
+            const mcpEvidence = mcpBearer && method === 'GET' &&
+                /^\/api\/v1\/sessions\/[^/]+\/attachments\/[^/]+$/.test(pathname);
+            if (!bearer && !dashboard && !mcpEvidence) fail(401, 'Sign in to Observatron Server.');
             if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
             if (method === 'POST' && pathname === '/api/v1/events' && bearer) return json(response, ingest((await readJson(request))?.events));
             if (method === 'POST' && pathname === '/api/v1/sync-health' && bearer) {
@@ -671,6 +922,26 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             }
             if (method === 'GET' && pathname === '/api/v1/search') return json(response, searchSessions(url.searchParams));
             if (method === 'GET' && pathname === '/api/v1/compare') return json(response, compareSessions(url.searchParams));
+            if (pathname === '/api/v1/saved-queries') {
+                if (method === 'GET') {
+                    return json(response, savedQueries());
+                }
+                if (method === 'POST' && dashboard && localDashboard) {
+                    return json(response, writeSavedQuery(undefined, await readJson(request, 16 * 1024)), 201);
+                }
+            }
+            const savedQueryId = /^\/api\/v1\/saved-queries\/([^/]+)$/.exec(pathname)?.[1];
+            if (uuid.test(savedQueryId) && dashboard && localDashboard) {
+                if (method === 'PUT') return json(response, writeSavedQuery(savedQueryId, await readJson(request, 16 * 1024)));
+                if (method === 'DELETE') {
+                    const query = readSavedQuery(savedQueryId);
+                    if (Number(url.searchParams.get('revision')) !== query.revision) {
+                        fail(409, 'This query changed. Reopen Saved Queries and try again.');
+                    }
+                    db.prepare('DELETE FROM saved_queries WHERE id = ?').run(savedQueryId);
+                    return json(response, {deleted: true});
+                }
+            }
             if (method === 'GET' && pathname === '/api/v1/archives' && dashboard) {
                 const archives = db.prepare('SELECT data FROM archives ORDER BY archived_at DESC').all().map(row => JSON.parse(row.data));
                 return json(response, {archives, pairingReady: Boolean(pairingKey)});
@@ -736,6 +1007,21 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 return json(response, await archiveSession(sessionId));
             }
             const session = readSession(sessionId);
+            if (resource === 'proxy' && !id && method === 'POST' && bearer) {
+                const {action, owner, mode, message} = await readJson(request, 4096) ?? {};
+                if (!uuid.test(owner)) fail(400, 'Invalid proxy capture owner.');
+                if (action === 'stop') return json(response, await proxyCapture.stop(sessionId, owner));
+                if (action === 'status') return json(response, proxyCapture.heartbeat(sessionId, owner));
+                if (action === 'error' && typeof message === 'string' && message.trim()) {
+                    if (!getRestored.get(sessionId) && !archiving.has(sessionId)) proxyCapture.chromeError(sessionId, owner, message);
+                    return json(response, proxyCapture.status(sessionId));
+                }
+                if (action !== 'start' || !['import', 'live'].includes(mode)) fail(400, 'Choose a valid proxy capture mode.');
+                if (readSession(sessionId).state !== 'recording' || getRestored.get(sessionId) || archiving.has(sessionId)) {
+                    fail(409, 'Start syncing this session before starting proxy capture.');
+                }
+                return json(response, await proxyCapture.start(sessionId, {owner, mode, captureBodies: session.captureBodies !== false}));
+            }
             if (resource === 'attachments' && uuid.test(id)) {
                 if (method === 'PUT' && bearer && /^\d+$/.test(extra || '')) return json(response, await upload(request, sessionId, id, Number(extra)));
                 if (method === 'GET' && !extra) {
@@ -760,15 +1046,13 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 }
             }
             if (!resource && method === 'GET') {
-                const tabs = db.prepare('SELECT DISTINCT tab FROM events WHERE session_id=? AND tab IS NOT NULL ORDER BY tab').all(sessionId);
-                const totals = db.prepare('SELECT kind, count(*) AS total FROM events WHERE session_id=? GROUP BY kind').all(sessionId);
-                return json(response, {...session, imported: Boolean(getRestored.get(sessionId)), syncHealth: syncHealth.summary(sessionId),
-                    pairingReady: Boolean(pairingKey), tabs: tabs.map(row => row.tab),
-                    totals: Object.fromEntries(totals.map(({kind, total}) => [kind, total]))});
+                return json(response, {...describeSession(sessionId, session), pairingReady: Boolean(pairingKey)});
             }
             if (!resource && method === 'DELETE' && dashboard && localDashboard) {
                 await withSessionFiles(sessionId, async () => {
                     if (readSession(sessionId).state !== 'finished') fail(409, 'Finish this session before deleting it.');
+                    if (proxyCapture.active(sessionId)) fail(409, 'Wait for the proxy capture to stop before deleting this session.');
+                    if (hasStagedProxyRequests.get(sessionId)) fail(409, 'Restart Observatron Server to import staged proxy traffic before deleting.');
                     db.exec('BEGIN IMMEDIATE');
                     try {
                         removeLiveSession(sessionId);
@@ -779,8 +1063,19 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 return json(response, {deleted: true});
             }
             if (method === 'GET' && ['timeline', 'traffic', 'notes'].includes(resource)) {
+                if (resource === 'traffic' && url.searchParams.get('match') === '1') {
+                    return json(response, listMatchedTraffic(sessionId, url.searchParams));
+                }
                 if (resource !== 'timeline') url.searchParams.set('kind', resource === 'traffic' ? 'request' : 'note');
-                return json(response, listEvents(sessionId, url.searchParams));
+                const anchor = resource === 'timeline' && url.searchParams.get('afterCheckpoint');
+                const checkpoint = anchor ? readCheckpoint(sessionId, anchor) : undefined;
+                return json(response, listEvents(sessionId, url.searchParams, {checkpoint}));
+            }
+            if (method === 'GET' && resource === 'checkpoints' && !id) {
+                return json(response, listEvents(sessionId, url.searchParams, {checkpointsOnly: true, summaries: url.searchParams.get('summary') === '1'}));
+            }
+            if (method === 'GET' && resource === 'saved-queries' && uuid.test(id) && !extra) {
+                return json(response, runSavedQuery(sessionId, id, url.searchParams));
             }
             if (method === 'GET' && resource === 'triage' && !id) return json(response, sessionTriage(sessionId, url.searchParams));
             if (method === 'GET' && resource === 'events' && id && !extra) {
@@ -825,16 +1120,20 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         server.once('error', reject);
         server.listen(port, '127.0.0.1', success);
     });
-    return {url: 'http://' + host(), get key() { return pairingKey; }, close: () => new Promise((success, reject) =>
-        server.close(error => { db.close(); if (error) reject(error); else success(); }))};
+    return {url: 'http://' + host(), get key() { return pairingKey; }, async close() {
+        await proxyCapture.close();
+        return new Promise((success, reject) =>
+            server.close(error => { db.close(); if (error) reject(error); else success(); }));
+    }};
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
     const {parseArgs} = await import('node:util');
-    const {values} = parseArgs({options: {port: {type: 'string'}, 'data-dir': {type: 'string'}}});
+    const {values} = parseArgs({options: {port: {type: 'string'}, 'data-dir': {type: 'string'}, mitmdump: {type: 'string'}}});
     const port = values.port === undefined ? undefined : Number(values.port);
     if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Enter a valid TCP port.');
-    const running = await startObservatronServer({port, dataDir: values['data-dir']});
+    const running = await startObservatronServer({port, dataDir: values['data-dir'], mitmdump: values.mitmdump});
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void running.close().catch(console.error));
     console.log('Observatron Server ' + running.url);
     console.log('Open the dashboard to manage extension pairing.');
 }

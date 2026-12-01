@@ -809,9 +809,9 @@ function renderNoteRecordings() {
     }));
 }
 
-async function addRecordingToNoteDraft(filename, pageUrl) {
+async function addRecordingToNoteDraft(filename, pageUrl, source = 'Region') {
     noteRecordings.push(filename);
-    const text = `Region recording\nPage: ${pageUrl}`;
+    const text = `${source} recording\nPage: ${pageUrl}`;
     if (monitorDraft) {
         monitorDraft.text = [monitorDraft.text, text].filter(Boolean).join('\n\n');
         if (!monitorDraft.context.pageUrl) monitorDraft.context = {...monitorDraft.context, pageUrl: noteUrl(pageUrl)};
@@ -994,7 +994,7 @@ registerPanelAction('capture-region', async () => {
         await showPanelView('notes-tab');
         appendToNoteDraft(`Region screenshot\nPage: ${tab.url}`, tab.url);
     } else if (!result.warning) {
-        status.textContent = 'Region PNG and event JSON saved.';
+        status.textContent = result.eventFileSaved === false ? 'Region PNG saved.' : 'Region PNG and event JSON saved.';
         status.hidden = false;
     }
     return result.warning;
@@ -1049,7 +1049,11 @@ const sessionPreview = document.getElementById('sessionPreview');
 const sessionSyncOptions = document.getElementById('new-session-sync');
 const sessionEnableSync = document.getElementById('session-enable-sync');
 const sessionCaptureBodies = document.getElementById('session-capture-bodies');
-sessionEnableSync.addEventListener('change', () => { sessionCaptureBodies.disabled = !sessionEnableSync.checked; });
+const sessionSaveEventFiles = document.getElementById('session-save-event-files');
+sessionEnableSync.addEventListener('change', () => {
+    sessionCaptureBodies.disabled = !sessionEnableSync.checked;
+    sessionSaveEventFiles.disabled = !sessionEnableSync.checked;
+});
 const sessionFilter = document.getElementById('sessionFilter');
 const sessionError = document.getElementById('sessionNameError');
 const saveSessionButton = document.getElementById('saveSessionName');
@@ -1122,6 +1126,8 @@ function showSessionForm(mode) {
         sessionEnableSync.checked = true;
         sessionCaptureBodies.checked = true;
         sessionCaptureBodies.disabled = false;
+        sessionSaveEventFiles.checked = false;
+        sessionSaveEventFiles.disabled = false;
     }
     saveSessionButton.textContent = creating ? 'Start Session' : 'Save';
     if (creating) {
@@ -1171,7 +1177,7 @@ sessionForm.addEventListener('submit', async event => {
                 label: sessionNameInput.value, charter: sessionCharterInput.value, sessionId: sessionHistory.value,
                 applicationEnvironment: sessionAppEnvironment.value, applicationBuild: sessionAppBuild.value,
                 syncSession: mode === 'new' && localServerStatus.paired && sessionEnableSync.checked,
-                captureBodies: sessionCaptureBodies.checked
+                captureBodies: sessionCaptureBodies.checked, saveEventFiles: sessionSaveEventFiles.checked
             });
             knownSessions = sessions;
         }
@@ -1207,7 +1213,7 @@ function populateTypeFilter() {
     const typeFilter = document.getElementById('typeFilter');
     const currentValue = typeFilter.value;
 
-    // Clear existing options except the first 5 (all, note, question, todo, bug)
+    // Keep the built-in options and rebuild the custom types.
     const standardOptionCount = standardNoteTypes.length + 1;
     while (typeFilter.options.length > standardOptionCount) {
         typeFilter.remove(standardOptionCount);
@@ -1338,7 +1344,7 @@ function renderNotes(notes) {
     }
 }
 
-const noteTypeLabels = {note: 'Note', question: 'Question', todo: 'To-do', bug: 'Bug'};
+const noteTypeLabels = {note: 'Note', question: 'Question', todo: 'To-do', bug: 'Bug', checkpoint: 'Checkpoint'};
 
 function renderSavedNote(note, open) {
     const item = document.createElement('li');

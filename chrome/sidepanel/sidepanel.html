@@ -61,6 +61,7 @@
             <div class="session-sync-controls" data-session-sync-controls data-paired-only hidden>
                 <p data-sync-status role="status"></p>
                 <label data-sync-bodies hidden><input type="checkbox" checked> Capture HTTP text bodies</label>
+                <label data-sync-event-files hidden><input type="checkbox"> Also save event files</label>
                 <div class="control-row">
                     <button type="button" data-sync-control="start" disabled>Start session syncing</button>
                     <button type="button" data-sync-control="pause" title="Pause automatic capture. Saved notes and pending uploads can still sync." disabled>Pause session syncing</button>
@@ -88,6 +89,7 @@
                 <legend>Session syncing</legend>
                 <label><input id="session-enable-sync" type="checkbox" checked> Sync to server</label>
                 <label><input id="session-capture-bodies" type="checkbox" checked> Capture HTTP text bodies</label>
+                <label><input id="session-save-event-files" type="checkbox"> Also save event files</label>
             </fieldset>
             <div id="sessionCharterSetting">
                 <label for="sessionCharter">Charter</label>
@@ -127,8 +129,18 @@
                     </div>
                     <p id="region-capture-status" role="status" hidden></p>
                 </div>
+            </fieldset>
+            <fieldset class="tool-group">
+                <legend>Video recording</legend>
                 <div class="region-recording-controls" data-action-group>
-                    <button id="start-region-recording" type="button" data-page-action>Start Region Recording</button>
+                    <div id="start-recording-actions" data-page-action>
+                        <button id="start-region-recording" type="button">Start Region Recording</button>
+                        <div data-action-group role="group" aria-label="Element recording source">
+                            <span>Record Element</span>
+                            <button id="record-active-element" data-element-source="active" type="button" title="Click an element on the target page first" disabled>Active in Page</button>
+                            <button id="record-selected-element" data-element-source="selected" type="button" title="Open DevTools and select an element in Elements" disabled>Selected in DevTools</button>
+                        </div>
+                    </div>
                     <button id="stop-region-recording" type="button" hidden>Stop and Save</button>
                     <label data-page-action><input id="recording-with-note" type="checkbox"> Save with note</label>
                     <span id="region-recording-spinner" class="review-spinner" aria-hidden="true" hidden></span>
@@ -369,7 +381,7 @@
             <div id="note-editor" hidden>
                 <h2 id="note-editor-heading">Add Note to Log</h2>
                 <div id="note-draft-urls" class="note-urls" hidden></div>
-                <p id="note-format">Format: (? question, ! bug, - todo, @customtype)</p>
+                <p id="note-format">Format: (? question, ! bug, - todo, * checkpoint, @customtype)</p>
                 <textarea id="noteText" aria-labelledby="note-editor-heading" aria-describedby="note-format" placeholder="Enter your note here..."></textarea>
                 <fieldset class="note-attachment-options" data-page-action>
                     <legend>Screenshots</legend>
@@ -449,6 +461,7 @@
                           <option value="question">Questions</option>
                           <option value="todo">Todos</option>
                           <option value="bug">Bugs</option>
+                          <option value="checkpoint">Checkpoints</option>
                       </select>
                       </label>
                       <label>Status

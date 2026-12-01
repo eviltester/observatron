@@ -4,7 +4,7 @@
   // Import other scripts
  importScripts('observatron_options.js', 'context_menu.js', 'filenames.js', 'shared.js', 'traffic_rules.js',
    'capture_report.js', 'capture_worker.js', 'accessibility_scan.js', 'hud_status.js', 'actions_history.js', 'recent_activity.js',
-   'sync_outbox.js', 'session_sync.js', 'sync_network.js');
+   'sync_outbox.js', 'sync_redaction.js', 'sync_proxy.js', 'session_sync.js', 'sync_network.js');
 
  // Import testable utility functions
  importScripts('note_parser.js', 'geometry_utils.js', 'worker_screenshot_utils.js');
@@ -249,7 +249,7 @@ async function readSessionEnvironment() {
   };
 }
 
-async function saveSession({method, label, charter, sessionId, applicationEnvironment, applicationBuild, syncSession, captureBodies}) {
+async function saveSession({method, label, charter, sessionId, applicationEnvironment, applicationBuild, syncSession, captureBodies, saveEventFiles}) {
   if (typeof charter !== 'string') throw new Error('Enter a valid charter.');
   const application = {};
   if (typeof applicationEnvironment === 'string') application.applicationEnvironment = applicationEnvironment.trim().slice(0, 120);
@@ -260,7 +260,7 @@ async function saveSession({method, label, charter, sessionId, applicationEnviro
     const startDate = localSessionDate(now);
     const name = nextSessionName(typeof label === 'string' ? label : '', now, sessions, options.sessionName);
     const environment = {...await readSessionEnvironment(), ...application};
-    const serverSync = await globalThis.observatronSync?.newTarget(syncSession, captureBodies);
+    const serverSync = await globalThis.observatronSync?.newTarget(syncSession, captureBodies, saveEventFiles);
     next = [...sessions, {id: `${startDate}/${name}`, name, startDate, startedAt: now.toISOString(), charter, environment,
       ...(serverSync ? {serverSync} : {})}];
   } else {
@@ -276,22 +276,38 @@ async function saveSession({method, label, charter, sessionId, applicationEnviro
   return next;
 }
 
-async function enableCurrentSessionSync({sessionId, captureBodies}) {
+async function enableCurrentSessionSync({sessionId, captureBodies, saveEventFiles}) {
   const current = sessions.at(-1);
   if (!current || current.id !== sessionId) throw new Error('The current session changed. Select the session again.');
   if (current.serverSync) return sessions;
   const sync = globalThis.observatronSync;
-  const serverSync = await sync.newTarget(true, captureBodies);
+  const serverSync = await sync.newTarget(true, captureBodies, saveEventFiles);
   if (!serverSync) throw new Error('Pair Observatron Server in Options first.');
   const updated = {...current, serverSync};
   const next = [...sessions.slice(0, -1), updated];
   await chrome.storage.local.set({observatron_sessions: next});
-  await sync.changeSession(current, updated);
   sessions = next;
+  await sync.changeSession(current, updated);
   await noteWrite;
   const {observatron_notes = []} = await chrome.storage.local.get('observatron_notes');
   await sync.notes([], observatron_notes.filter(note => note.sessionId === current.id));
   return sessions;
+}
+
+function sessionSavesEventFiles(session) {
+  return session?.serverSync?.saveEventFiles !== false;
+}
+
+async function setSessionEventFiles({sessionId, saveEventFiles}) {
+  const current = sessions.at(-1);
+  if (!current?.serverSync || current.id !== sessionId || typeof saveEventFiles !== 'boolean') {
+    throw new Error('Select the active synced session before changing its event-file setting.');
+  }
+  const updated = {...current, serverSync: {...current.serverSync, saveEventFiles}};
+  const next = [...sessions.slice(0, -1), updated];
+  await chrome.storage.local.set({observatron_sessions: next});
+  sessions = next;
+  await globalThis.observatronSync.sessionEdit(updated);
 }
 
 async function updateSavedTrafficRules(action, rules) {
@@ -512,7 +528,8 @@ function requestMethodHandler(request, sender, sendResponse){
         if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html') ||
             typeof request.video !== 'string' || !request.video.startsWith(`blob:${chrome.runtime.getURL('')}`)) return false;
         const output = currentOutput();
-        const filename = outputFilename(`region_recording_${nextNoteId()}`, 'webm', output);
+        const source = request.recordingSource === 'element' ? 'element' : 'region';
+        const filename = outputFilename(`${source}_recording_${nextNoteId()}`, 'webm', output);
         downloadObservedEvidence({url: request.video, filename}, output, {tabId: request.tabId}, downloadPanelFile).then(
             () => sendResponse({success: true, filename}), error => sendResponse({error: error.message})
         );
@@ -520,7 +537,7 @@ function requestMethodHandler(request, sender, sendResponse){
     }
 
     if (['saveNote', 'takeScreenshot', 'savePage', 'takeElementScreenshot',
-      'capturePanelElementScreenshot', 'captureScreenshotRegion'].includes(request.method)) {
+      'capturePanelElementScreenshot', 'captureScreenshotRegion', 'prepareElementRecording'].includes(request.method)) {
         if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
         handlePanelPageAction(request).then(
             result => sendResponse({success: true, ...result}),
@@ -827,17 +844,18 @@ function nextNoteId() {
 }
 
 async function saveNoteFromMessage(noteText, {screenshots = [], noteId = nextNoteId(), source, locators = readNoteLocators(noteText),
-  recordings = [], pages = [], output = currentOutput(), pageUrl, resourceUrl, metadata, recentActivity, tabId} = {}) {
+  recordings = [], pages = [], output = currentOutput(), pageUrl, resourceUrl, metadata, recentActivity, tabId, requestedAt = Date.now()} = {}) {
 
   // is it a special note?
   // ? question
   // ! bug
   // - todo
+  // * checkpoint
   // @type
 
   var noteToLog = getSpecialNoteTypeFromString(noteText);
    noteToLog.id = noteId.toString();
-   noteToLog.timestamp = new Date().toISOString();
+   noteToLog.timestamp = new Date(noteToLog.type === 'checkpoint' ? requestedAt : Date.now()).toISOString();
    // Set default status: closed for notes and non-closable types, open for closable types
    noteToLog.status = isClosableNoteType(noteToLog.type) ? 'open' : 'closed';
 
@@ -1267,15 +1285,22 @@ async function saveComments(tab) {
 
 function saveAsMhtml(tabId, output = currentOutput()) {
   void (async () => {
-    const id = tabId ?? (await getCurrentTab()).id;
-    await captureObservedPageFile(id, output);
+    const tab = tabId === undefined ? await getCurrentTab() : await chrome.tabs.get(tabId);
+    const saveLocal = sessionSavesEventFiles(output.session);
+    if (tab && (saveLocal || automaticCaptureTarget(output, tab.url))) {
+      await captureObservedPageFile(tab.id, output, saveLocal);
+    }
   })().catch(error => console.warn('MHTML capture failed:', error.message));
 }
 
-async function captureObservedPageFile(tabId, output) {
+async function captureObservedPageFile(tabId, output, saveLocal = true) {
   const blob = await chrome.pageCapture.saveAsMHTML({tabId});
   if (!blob?.size) throw new Error('Chrome returned an empty MHTML snapshot.');
   const filename = outputFilename('mhtmldata', 'mhtml', output);
+  if (!saveLocal) {
+    await downloadObservedEvidence({filename}, output, {tabId}, downloadPanelFile, blob, false);
+    return filename;
+  }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   const chunks = [];
   for (let offset = 0; offset < bytes.length; offset += 12288) {
@@ -1292,14 +1317,23 @@ async function downloadPostForm(details) {
   const tab = await chrome.tabs.get(details.tabId).catch(() => undefined);
   if (!tab || !options.onPostSubmit || !isTabOnEngagedDomain(details.type === 'main_frame'
     ? details.url : tab.pendingUrl || tab.url)) return;
-  downloadAsLog('form_post', {url: details.url, method: details.method, formData: details.requestBody.formData});
+  const output = currentOutput();
+  if (sessionSavesEventFiles(output.session)) {
+    downloadAsLog('form_post', {url: details.url, method: details.method, formData: details.requestBody.formData}, undefined, output);
+  } else {
+    const pageUrl = details.type === 'main_frame' ? details.url : tab.url;
+    const target = automaticCaptureTarget(output, pageUrl);
+    if (target) void globalThis.observatronSync.record('page', {
+      title: 'Form submitted', eventType: 'formPost', method: details.method, url: details.url, pageUrl
+    }, {tabId: tab.id, time: details.timeStamp}, target);
+  }
 }
 
-function downloadAsLog(fileNameAppend, objectToWrite, attribute, output){
+function downloadAsLog(fileNameAppend, objectToWrite, attribute, output = currentOutput()){
 
   // https://developer.mozilla.org/en-US/docs/Web/API/Blob
 
-  if(objectToWrite === undefined){
+  if(objectToWrite === undefined || !sessionSavesEventFiles(output.session)){
     return;
   }
   
@@ -1334,11 +1368,20 @@ async function takeScreenshotIfWeCareAboutPage(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId);
     if (tab.active && isTabOnEngagedDomain(tab.pendingUrl || tab.url)) {
-      await handlePanelPageAction({method: 'takeScreenshot', tabId, pageUrl: tab.url});
+      const output = currentOutput();
+      const saveLocal = sessionSavesEventFiles(output.session);
+      if (!saveLocal && !automaticCaptureTarget(output, tab.url)) return;
+      const asset = panelScreenshotAsset(await capturePanelTab(tabId, tab.url, 'jpeg'), '', output);
+      await downloadObservedEvidence(asset, output, {tabId}, undefined, undefined, saveLocal);
     }
   } catch (error) {
     console.debug('Could not capture the observed page:', error.message);
   }
+}
+
+function automaticCaptureTarget(output, url) {
+  const target = globalThis.observatronSync?.target(url);
+  return target?.sessionId === output.session?.serverSync?.sessionId ? target : undefined;
 }
 
 
@@ -1417,6 +1460,11 @@ async function captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion
   const filename = outputFilename(`region_screenshot_${nextNoteId()}`, 'png', output);
   await downloadObservedEvidence({url: image, filename}, output, {tabId}, downloadPanelFile);
   const event = {eventType: 'regionScreenshot', url: pageUrl, timestamp, rect, pixels, screenshot: filename};
+  if (!sessionSavesEventFiles(output.session)) {
+    const target = automaticCaptureTarget(output, pageUrl);
+    if (target) void globalThis.observatronSync.record('page', {...event, title: 'Region screenshot'}, {tabId}, target);
+    return {filename, eventFileSaved: false};
+  }
   const json = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(event))}`;
   try {
     await downloadPanelFile({url: json, filename: filename.replace(/\.png$/, '.json')});
@@ -1443,21 +1491,27 @@ async function downloadPanelFile(asset) {
   });
 }
 
-async function captureSelectedElement(tabId, pageUrl, element) {
+async function selectedElementBounds(tabId, pageUrl, element, recordingId) {
   await requireObservedPanelTab(tabId, pageUrl);
   if ((!element?.selector && !element?.finding && !element?.selectors?.length) || element.pageUrl !== pageUrl) {
-    throw new Error('Select an element on the target page before taking its screenshot.');
+    throw new Error('Select an element on the target page first.');
   }
-  if (element.inShadowRoot) throw new Error('This element is inside a shadow root. Use Take Screenshot to capture the page.');
+  if (element.inShadowRoot) throw new Error(recordingId ? 'This element is inside a shadow root. Use Start Region Recording.'
+    : 'This element is inside a shadow root. Use Take Screenshot to capture the page.');
   const {rect, problem, documentId} = await new Promise(resolve => getUpdatedRect(element.selector || '', tabId,
     (rect, problem, documentId) => resolve({rect, problem, documentId}), {
     pageUrl, elementUrl: element.elementUrl, inFrame: element.inFrame, finding: element.finding,
-    selectors: element.selectors, singleMatch: element.singleMatch
+    selectors: element.selectors, singleMatch: element.singleMatch, recordingId
   }));
   if (problem) throw new Error(problem);
   if (!rect) throw new Error(element.inFrame
-    ? 'Could not find a visible element in the frame. Element screenshots support direct, same-origin frames.'
+    ? 'Could not find a visible element in the frame. Element capture supports direct, same-origin frames.'
     : 'The selected element has no visible area on the target page. Select a visible element and try again.');
+  return {rect, documentId};
+}
+
+async function captureSelectedElement(tabId, pageUrl, element) {
+  const {rect, documentId} = await selectedElementBounds(tabId, pageUrl, element);
   const {dataUrl} = await capturePanelTab(tabId, pageUrl, 'png');
   const cropped = await new Promise(resolve => cropElementScreenshot(dataUrl, rect, tabId, resolve, documentId));
   if (!cropped) throw new Error('Could not crop the selected element screenshot.');
@@ -1478,17 +1532,23 @@ function panelScreenshotAsset({dataUrl, tab}, suffix, output) {
   return {url: dataUrl, filename: outputFilename('screenshot' + dimensions + suffix, 'jpg', output)};
 }
 
-async function downloadObservedEvidence(asset, output, details, download = asset => chrome.downloads.download(asset), blob) {
+async function downloadObservedEvidence(asset, output, details, download = asset => chrome.downloads.download(asset), blob, saveLocal = true) {
   const target = output.session?.serverSync;
-  const result = await download(asset);
+  const result = saveLocal ? await download(asset) : undefined;
   if (target) await globalThis.observatronSync?.attachment({...asset, blob}, target, details);
   return result;
 }
 
-async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot,
+async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScreenshot, withElementScreenshot, capturePageScreenshot, recordingId,
   element, source, selection, downloadRegion, regionAttachments = [], captureLocatorScreenshots, locatorFindings, recordings,
   notePageUrl = pageUrl, noteResourceUrl, captureSavedPage, noteTabId = tabId, metadata, recentActivity: activityOptions}) {
   const output = currentOutput();
+  if (method === 'prepareElementRecording') {
+    if (typeof recordingId !== 'string' || !/^[a-f\d-]{36}$/i.test(recordingId)) throw new Error('This recording selection is unavailable.');
+    const {documentId} = await selectedElementBounds(tabId, pageUrl, element, recordingId);
+    if (!documentId) throw new Error('The target document is unavailable.');
+    return {documentId};
+  }
   if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true, output);
   if (method === 'savePage') {
     await requireObservedPanelTab(tabId, pageUrl);
@@ -1505,6 +1565,7 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
     return;
   }
 
+  const requestedAt = Date.now();
   const noteId = nextNoteId();
   const locators = readNoteLocators(noteText);
   const screenshots = [];
@@ -1570,7 +1631,7 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
     } catch (error) { attachmentErrors.push('Could not attach the saved page. ' + error.message); }
   }
   const activityWarning = await saveNoteFromMessage(noteText, {screenshots, noteId, source, locators, recordings, pages, output,
-    pageUrl: notePageUrl, resourceUrl: noteResourceUrl, metadata, recentActivity, tabId: noteTabId});
+    pageUrl: notePageUrl, resourceUrl: noteResourceUrl, metadata, recentActivity, tabId: noteTabId, requestedAt});
   if (activityWarning) attachmentErrors.push(activityWarning);
   return {attachmentErrors};
 }
