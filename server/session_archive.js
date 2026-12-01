@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, open, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -11,13 +11,18 @@ import yauzl from 'yauzl';
 export const archiveUuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const digestPattern = /^[\da-f]{64}$/;
 
-async function fingerprint(stream) {
+async function fingerprint(stream, destination) {
     const sha256 = createHash('sha256');
     let bytes = 0;
-    for await (const chunk of stream) {
-        sha256.update(chunk);
-        bytes += chunk.length;
+    async function* countChunks() {
+        for await (const chunk of stream) {
+            sha256.update(chunk);
+            bytes += chunk.length;
+            yield chunk;
+        }
     }
+    if (destination) await pipeline(Readable.from(countChunks()), createWriteStream(destination, {flags: 'wx'}));
+    else for await (const chunk of countChunks()) { void chunk; }
     return {bytes, sha256: sha256.digest('hex')};
 }
 
@@ -46,7 +51,7 @@ async function readManifest(stream) {
     return manifest;
 }
 
-export async function verifySessionArchive(filename) {
+export async function verifySessionArchive(filename, extractTo) {
     const zip = await yauzl.openPromise(filename, {autoClose: false, strictFileNames: true});
     try {
         const entries = new Map();
@@ -65,10 +70,11 @@ export async function verifySessionArchive(filename) {
             expected.set(name, asset);
         }
         if (entries.size !== expected.size + 1) throw new Error('The archive files do not match the manifest.');
+        if (extractTo) await mkdir(join(extractTo, 'evidence'));
         for (const [name, file] of expected) {
             const entry = entries.get(name);
             if (!entry || file.bytes !== entry.uncompressedSize) throw new Error('An archive file is missing or has the wrong size.');
-            const actual = await fingerprint(await zip.openReadStreamPromise(entry));
+            const actual = await fingerprint(await zip.openReadStreamPromise(entry), extractTo && join(extractTo, name));
             if (file.bytes !== actual.bytes || file.sha256 !== actual.sha256) throw new Error('An archive file failed its integrity check.');
         }
         return manifest;

@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, readFile, writeFile, rename, rm, stat, open } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rename, rm, stat, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,10 +10,12 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import archiver from 'archiver';
 import { archiveUuid as uuid, writeSessionArchive } from './session_archive.js';
+import { prepareSessionImport } from './session_import.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
 const batchSize = 12 * 1024 * 1024;
+const importLifetime = 30 * 60 * 1000;
 const kinds = new Set(['session', 'action', 'page', 'request', 'console', 'review', 'finding', 'note', 'attachment', 'capture-gap']);
 const dashboardFiles = new Map([['/', ['index.html', 'text/html']], ['/dashboard.js', ['dashboard.js', 'text/javascript']],
     ['/dashboard.css', ['dashboard.css', 'text/css']]]);
@@ -187,7 +189,14 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     }
     const files = join(dataDir, 'evidence');
     const archiveDirectory = join(dataDir, 'archives');
-    await Promise.all([mkdir(files, {recursive: true}), mkdir(archiveDirectory, {recursive: true})]);
+    const importDirectory = join(dataDir, 'imports');
+    await Promise.all([files, archiveDirectory, importDirectory].map(path => mkdir(path, {recursive: true})));
+    for (const name of await readdir(importDirectory)) {
+        if (!/^preview-[a-z0-9]+$/i.test(name)) continue;
+        const path = join(importDirectory, name);
+        const preview = await stat(path).catch(() => undefined);
+        if (preview && Date.now() - preview.mtimeMs > importLifetime) await rm(path, {recursive: true, force: true});
+    }
     const db = new DatabaseSync(join(dataDir, 'observatron.sqlite'));
     db.exec(`
         PRAGMA journal_mode = WAL;
@@ -212,25 +221,29 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             id TEXT PRIMARY KEY, session_id TEXT NOT NULL, archived_at TEXT NOT NULL, data TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS session_archives ON archives(session_id, archived_at DESC);
+        CREATE TABLE IF NOT EXISTS restored_sessions (session_id TEXT PRIMARY KEY, hash TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS restored_hash ON restored_sessions(hash);
     `);
     const getSession = db.prepare('SELECT * FROM sessions WHERE id = ?');
     const getEvent = db.prepare('SELECT * FROM events WHERE session_id = ? AND id = ?');
     const getUpload = db.prepare('SELECT * FROM uploads WHERE session_id = ? AND id = ?');
+    const getRestored = db.prepare('SELECT 1 FROM restored_sessions WHERE session_id = ?');
     const attachmentLocks = new Map();
     const archiving = new Set();
+    const imports = new Map();
     await Promise.all(db.prepare('SELECT id FROM sessions WHERE deleted = 1').all().map(({id}) =>
         rm(join(files, id), {recursive: true, force: true}).catch(error => console.warn('Could not remove old evidence:', error.message))));
 
     function ingest(events) {
         if (!Array.isArray(events) || !events.length || events.length > 100) fail(400, 'Expected a batch of 1 to 100 events.');
         events.forEach(validateEvent);
-        if (events.some(event => archiving.has(event.sessionId))) fail(409, 'A session is being archived. Try syncing again shortly.');
+        if (events.some(event => archiving.has(event.sessionId))) fail(409, 'A session is being archived or imported. Try syncing again shortly.');
         const rejected = new Set();
         db.exec('BEGIN IMMEDIATE');
         try {
             for (const {sessionId, id, sequence, time, kind, tab, data: payload} of events) {
                 const existing = getSession.get(sessionId);
-                if (existing?.deleted) { rejected.add(sessionId); continue; }
+                if (existing?.deleted || getRestored.get(sessionId)) { rejected.add(sessionId); continue; }
                 const data = existing && kind === 'session' ? {...JSON.parse(existing.data), ...payload} : payload;
                 if (kind === 'session') {
                     db.prepare(`INSERT INTO sessions (id, sequence, data) VALUES (?, ?, ?)
@@ -308,6 +321,105 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         db.prepare("UPDATE sessions SET deleted=1, data='{}' WHERE id=?").run(sessionId);
     }
 
+    function existingImport(hash) {
+        return db.prepare(`SELECT sessions.id FROM restored_sessions JOIN sessions ON sessions.id=restored_sessions.session_id
+            WHERE hash=? AND deleted=0 LIMIT 1`).get(hash)?.id;
+    }
+
+    async function discardImport(token) {
+        const stage = imports.get(token);
+        if (!stage || stage.busy) return;
+        imports.delete(token);
+        clearTimeout(stage.expiry);
+        await rm(stage.directory, {recursive: true, force: true});
+    }
+
+    function expireImport(token, stage) {
+        stage.expiry = setTimeout(() => {
+            void discardImport(token).catch(error => console.warn('Could not remove import staging:', error.message));
+        }, importLifetime).unref();
+    }
+
+    async function previewImport(request, archiveFile) {
+        const directory = await mkdtemp(join(importDirectory, 'preview-'));
+        try {
+            const filename = archiveFile ?? join(directory, 'session.zip');
+            if (!archiveFile) await pipeline(request, createWriteStream(filename, {flags: 'wx'}));
+            const stage = await prepareSessionImport(filename, directory, validateEvent);
+            const {session, events, evidence, archivedAt} = stage.manifest;
+            const existing = getSession.get(session.id);
+            const token = randomUUID();
+            imports.set(token, stage);
+            expireImport(token, stage);
+            const duplicate = existingImport(stage.hash);
+            return {token, name: session.data.name, startedAt: session.data.startedAt, archivedAt,
+                events: events.count, evidence: evidence.length, bytes: events.bytes + evidence.reduce((sum, file) => sum + file.bytes, 0),
+                existingSession: duplicate, conflict: Boolean(existing && !existing.deleted && !duplicate)};
+        } catch (error) {
+            await rm(directory, {recursive: true, force: true});
+            if (error.status) throw error;
+            fail(400, 'Could not import the session ZIP. ' + error.message);
+        }
+    }
+
+    async function importSession(token, asCopy) {
+        const stage = imports.get(token);
+        if (!stage) fail(404, 'Import preview expired. Choose the ZIP again.');
+        if (stage.busy) fail(409, 'This import is already running.');
+        const {session, evidence} = stage.manifest;
+        stage.busy = true;
+        clearTimeout(stage.expiry);
+        let result;
+        try {
+            result = await withSessionFiles(session.id, async () => {
+                const existing = existingImport(stage.hash);
+                if (existing) return {sessionId: existing, duplicate: true};
+                const collision = getSession.get(session.id);
+                if (collision && !collision.deleted && !asCopy) fail(409, 'This session already exists. Import a separate copy to keep both.');
+                const id = collision && !collision.deleted ? randomUUID() : session.id;
+                const destination = join(files, id);
+                const stagedEvidence = join(stage.directory, 'evidence');
+                archiving.add(id);
+                let stagedFilesMoved = false;
+                let committed = false;
+                try {
+                    // A deleted session may still have a directory after an interrupted cleanup.
+                    await rm(destination, {recursive: true, force: true});
+                    await rename(stagedEvidence, destination);
+                    stagedFilesMoved = true;
+                    db.prepare('ATTACH DATABASE ? AS incoming').run(stage.file);
+                    try {
+                        db.exec('BEGIN IMMEDIATE');
+                        try {
+                            db.prepare(`INSERT INTO sessions (id, sequence, data) VALUES (?, ?, ?)
+                                ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence, data=excluded.data, deleted=0`)
+                                .run(id, session.sequence, JSON.stringify(session.data));
+                            db.prepare(`INSERT OR REPLACE INTO restored_sessions VALUES (?, ?)`).run(id, stage.hash);
+                            db.prepare(`INSERT INTO events (session_id, id, sequence, time, kind, tab, url, search, data)
+                                SELECT ?, CASE WHEN kind='session' THEN ? ELSE id END, sequence, time, kind, tab, url, data, data
+                                FROM incoming.events ORDER BY rowid`).run(id, id);
+                            const upload = db.prepare('INSERT INTO uploads VALUES (?, ?, ?, 1)');
+                            for (const asset of evidence) upload.run(id, asset.id, asset.bytes);
+                            db.exec('COMMIT');
+                            committed = true;
+                        } catch (error) { db.exec('ROLLBACK'); throw error; }
+                    } finally { db.exec('DETACH DATABASE incoming'); }
+                } catch (error) {
+                    if (stagedFilesMoved && !committed) await rename(destination, stagedEvidence);
+                    throw error;
+                } finally {
+                    archiving.delete(id);
+                }
+                return {sessionId: id, duplicate: false};
+            });
+            return result;
+        } finally {
+            stage.busy = false;
+            if (result) await discardImport(token).catch(error => console.warn('Could not remove import staging:', error.message));
+            else expireImport(token, stage);
+        }
+    }
+
     async function archiveSession(sessionId) {
         return withSessionFiles(sessionId, async () => {
             const row = getSession.get(sessionId);
@@ -364,6 +476,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         const data = await readBytes(request, chunkSize);
         return withSessionFiles(sessionId, async () => {
             readSession(sessionId);
+            if (getRestored.get(sessionId)) fail(410, 'This session is an imported snapshot.');
             const asset = getEvent.get(sessionId, id);
             if (asset?.kind !== 'attachment') fail(404, 'Attachment details have not been synced.');
             const total = JSON.parse(asset.data).bytes;
@@ -463,6 +576,28 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 const archives = db.prepare('SELECT data FROM archives ORDER BY archived_at DESC').all().map(row => JSON.parse(row.data));
                 return json(response, {archives, pairingReady: Boolean(pairingKey)});
             }
+            if (method === 'POST' && pathname === '/api/v1/imports' && dashboard && localDashboard) {
+                return json(response, await previewImport(request), 201);
+            }
+            const importRoute = /^\/api\/v1\/imports\/([^/]+)$/.exec(pathname);
+            if (dashboard && localDashboard && uuid.test(importRoute?.[1])) {
+                if (method === 'POST') {
+                    const input = await readJson(request, 1024);
+                    return json(response, await importSession(importRoute[1], input?.asCopy === true));
+                }
+                if (method === 'DELETE') {
+                    await discardImport(importRoute[1]);
+                    return json(response, {discarded: true});
+                }
+            }
+            const restoreRoute = /^\/api\/v1\/archives\/([^/]+)\/restore$/.exec(pathname);
+            if (method === 'POST' && dashboard && localDashboard && uuid.test(restoreRoute?.[1])) {
+                const id = restoreRoute[1];
+                const filename = join(archiveDirectory, id + '.zip');
+                const row = db.prepare('SELECT 1 FROM archives WHERE id=?').get(id);
+                if (!row || !(await stat(filename).catch(() => null))?.isFile()) fail(404, 'Archive ZIP not found.');
+                return json(response, await previewImport(request, filename), 201);
+            }
             const archiveRoute = /^\/api\/v1\/archives\/([^/]+)\/download$/.exec(pathname);
             if (method === 'GET' && dashboard && uuid.test(archiveRoute?.[1])) {
                 const id = archiveRoute[1];
@@ -528,7 +663,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (!resource && method === 'GET') {
                 const tabs = db.prepare('SELECT DISTINCT tab FROM events WHERE session_id=? AND tab IS NOT NULL ORDER BY tab').all(sessionId);
                 const totals = db.prepare('SELECT kind, count(*) AS total FROM events WHERE session_id=? GROUP BY kind').all(sessionId);
-                return json(response, {...session, pairingReady: Boolean(pairingKey), tabs: tabs.map(row => row.tab),
+                return json(response, {...session, imported: Boolean(getRestored.get(sessionId)),
+                    pairingReady: Boolean(pairingKey), tabs: tabs.map(row => row.tab),
                     totals: Object.fromEntries(totals.map(({kind, total}) => [kind, total]))});
             }
             if (!resource && method === 'DELETE' && dashboard && localDashboard) {

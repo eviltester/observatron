@@ -20,6 +20,7 @@ if (archivePage) {
     el('nav-sessions').setAttribute('aria-current', 'page');
     el('session-list-title').textContent = 'Sessions';
     el('all-sessions').hidden = true;
+    el('import-session-link').hidden = false;
     document.title = 'Sessions | Observatron Server';
 }
 if (archivesPage) {
@@ -39,6 +40,31 @@ let refreshSelectedNote = false;
 let pairingReady = false;
 let dashboardAccess;
 let sessionListVersion;
+const importPreview = el('import-preview');
+const importCopy = el('import-as-copy');
+const importButton = el('confirm-import');
+let importToken;
+
+function showImportError(message = '') {
+    el('import-error').textContent = message;
+    el('import-error').hidden = !message;
+}
+
+function openImportPreview(preview, title) {
+    importToken = preview.token;
+    el('import-title').textContent = title;
+    el('import-summary').textContent = [preview.name, 'Started ' + moment(preview.startedAt), 'Archived ' + moment(preview.archivedAt), count(preview.events) + ' entries',
+        count(preview.evidence) + ' files', storageSize(preview.bytes)].join(' · ');
+    el('import-match').hidden = !preview.existingSession && !preview.conflict;
+    el('import-match').textContent = preview.existingSession ? 'This archive has already been imported.'
+        : 'A session with the same ID exists. You can keep both by importing a separate copy.';
+    el('import-copy-setting').hidden = !preview.conflict;
+    importCopy.checked = false;
+    importButton.textContent = preview.existingSession ? 'Open existing session' : title;
+    importButton.disabled = preview.conflict;
+    showImportError();
+    importPreview.showModal();
+}
 
 function element(parent, tag, text) {
     const node = document.createElement(tag);
@@ -128,7 +154,7 @@ async function loadSession() {
     detail.hidden = false;
     document.title = session.name + ' | Observatron Server';
     el('session-title').textContent = session.name;
-    el('session-meta').textContent = [sessionState(session.state), moment(session.startedAt), session.environment?.browser,
+    el('session-meta').textContent = [sessionState(session.state), session.imported && 'Imported snapshot', moment(session.startedAt), session.environment?.browser,
         session.environment?.browserVersion, session.environment?.os, session.environment?.applicationEnvironment,
         session.environment?.applicationBuild].filter(Boolean).join(' · ');
     el('charter').textContent = session.charter || '';
@@ -172,9 +198,21 @@ async function loadArchives() {
         element(title, 'small', 'Archived ' + moment(archive.archivedAt));
         element(title, 'small', [count(archive.events) + ' entries', count(archive.evidence) + ' files',
             storageSize(archive.bytes)].join(' · '));
-        const download = element(row, 'a', 'Download ZIP');
+        const controls = element(row, 'div');
+        controls.className = 'header-actions';
+        const download = element(controls, 'a', 'Download ZIP');
         download.href = '/api/v1/archives/' + encodeURIComponent(archive.id) + '/download';
         download.setAttribute('aria-label', 'Download ZIP for ' + archive.name);
+        const restore = element(controls, 'button', 'Restore session');
+        restore.type = 'button';
+        restore.addEventListener('click', async () => {
+            restore.disabled = true;
+            try {
+                const response = await api('archives/' + encodeURIComponent(archive.id) + '/restore', {method: 'POST'});
+                openImportPreview(await response.json(), 'Restore session');
+            } catch (error) { showError(error); }
+            finally { restore.disabled = false; }
+        });
     }
 }
 
@@ -408,6 +446,46 @@ el('archive').addEventListener('click', async event => {
         location.assign('/archives');
     } catch (error) { showError(error); }
     finally { button.disabled = false; }
+});
+el('import-session').addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    const file = el('session-zip').files[0];
+    if (!file) return;
+    button.disabled = true;
+    showError();
+    try {
+        const response = await api('imports', {method: 'POST', headers: {'Content-Type': 'application/zip'}, body: file});
+        openImportPreview(await response.json(), 'Import session');
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
+});
+importCopy.addEventListener('change', () => { importButton.disabled = !importCopy.checked; });
+importPreview.addEventListener('close', () => {
+    if (importToken) void api('imports/' + importToken, {method: 'DELETE'}).catch(showError);
+    importToken = undefined;
+});
+importPreview.addEventListener('cancel', event => {
+    if (importPreview.querySelector('[type="submit"]').disabled) event.preventDefault();
+});
+importButton.addEventListener('click', async () => {
+    const cancel = importPreview.querySelector('[type="submit"]');
+    importButton.disabled = cancel.disabled = true;
+    showImportError();
+    try {
+        const response = await api('imports/' + importToken, {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({asCopy: importCopy.checked})});
+        const {sessionId: imported} = await response.json();
+        importToken = undefined;
+        importPreview.close();
+        location.assign('/session/' + imported);
+    } catch (error) {
+        if (error.status === 409) el('import-copy-setting').hidden = false;
+        showImportError(error.message);
+    } finally {
+        cancel.disabled = false;
+        importButton.disabled = !el('import-copy-setting').hidden && !importCopy.checked;
+    }
 });
 for (const button of document.querySelectorAll('[data-export]')) button.addEventListener('click', async () => {
     button.disabled = true;

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile, access } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inflateRawSync } from 'node:zlib';
 import { startObservatronServer } from '../server.js';
-import { verifySessionArchive } from '../session_archive.js';
+import { verifySessionArchive, writeSessionArchive } from '../session_archive.js';
 
 function archiveText(zip, filename) {
     const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
@@ -251,4 +251,41 @@ test('archives a finished session, preserves its complete evidence and removes l
     const db = new DatabaseSync(join(directory, 'observatron.sqlite'), {readOnly: true});
     try { assert.equal(db.prepare('SELECT count(*) AS total FROM events WHERE session_id=?').get(id).total, 0); }
     finally { db.close(); }
+
+    const previewRestore = () => request('archives/' + saved.id + '/restore', {method: 'POST', headers: dashboard});
+    const finishImport = (token, asCopy = false) => request('imports/' + token, {method: 'POST',
+        headers: dashboard, body: JSON.stringify({asCopy})});
+    const preview = await previewRestore();
+    assert.equal(preview.status, 201);
+    const packet = await preview.json();
+    assert.equal(packet.events, timeline.length);
+    assert.equal(packet.evidence, 1);
+    assert.equal((await request('sessions/' + id, {headers: dashboard})).status, 410);
+    assert.deepEqual(await (await finishImport(packet.token)).json(), {sessionId: id, duplicate: false});
+    const recovered = await request('sessions/' + id + '/attachments/' + attachment, {headers: dashboard});
+    assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), media);
+    const details = await (await request('sessions/' + id, {headers: dashboard})).json();
+    assert.equal(details.charter, session.charter);
+    assert.equal(details.imported, true);
+    assert.deepEqual((await send([event(7, id, 'session', session)])).deletedSessions, [id]);
+
+    const uploadZip = body => request('imports', {method: 'POST', headers: dashboard, body});
+    const duplicate = await (await uploadZip(zip)).json();
+    assert.equal(duplicate.existingSession, id);
+    assert.deepEqual(await (await finishImport(duplicate.token)).json(), {sessionId: id, duplicate: true});
+    assert.equal((await uploadZip(Buffer.from('Invalid ZIP'))).status, 400);
+
+    const competing = {...session, name: 'Different snapshot', state: 'finished'};
+    const competingZip = join(directory, 'competing.zip');
+    await writeSessionArchive(competingZip, {id: randomUUID(), session: {id, data: competing, sequence: 8},
+        events: [event(8, id, 'session', competing)], evidence: []});
+    const competingPreview = await (await uploadZip(await readFile(competingZip))).json();
+    assert.equal(competingPreview.conflict, true);
+    assert.equal((await finishImport(competingPreview.token)).status, 409);
+    const copy = await (await finishImport(competingPreview.token, true)).json();
+    assert.notEqual(copy.sessionId, id);
+    const original = await (await request('sessions/' + id, {headers: dashboard})).json();
+    assert.equal(original.name, session.name);
+    const copied = await (await request('sessions/' + copy.sessionId, {headers: dashboard})).json();
+    assert.equal(copied.name, competing.name);
 });

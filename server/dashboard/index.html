@@ -55,14 +55,31 @@
             <div class="overview-heading">
                 <h2 id="session-list-title">Recent sessions</h2>
                 <a id="all-sessions" href="/sessions">View all sessions</a>
+                <a id="import-session-link" href="/archives#import-session" hidden>Import session</a>
             </div>
             <ul id="sessions"></ul>
         </section>
         <section id="archive-list" class="archive" aria-labelledby="archive-title" hidden>
             <h2 id="archive-title">Archives</h2>
+            <form id="import-session" class="header-actions">
+                <label for="session-zip">Import a session ZIP</label>
+                <input id="session-zip" type="file" accept=".zip,application/zip" required>
+                <button type="submit">Preview import</button>
+            </form>
             <p id="no-archives" hidden>Archive a finished session to keep a downloadable ZIP of its data and evidence.</p>
             <ul id="archives"></ul>
         </section>
+        <dialog id="import-preview" aria-labelledby="import-title">
+            <h2 id="import-title">Import session</h2>
+            <p id="import-summary"></p>
+            <p id="import-match" hidden></p>
+            <label id="import-copy-setting" hidden><input id="import-as-copy" type="checkbox"> Import a separate copy</label>
+            <p id="import-error" role="alert" hidden></p>
+            <form method="dialog" class="header-actions">
+                <button type="submit">Cancel</button>
+                <button id="confirm-import" type="button">Import session</button>
+            </form>
+        </dialog>
         <div class="session-page">
             <section id="detail" hidden>
                 <div class="session-header">
