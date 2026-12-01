@@ -1,6 +1,27 @@
 'use strict';
 
 const syncDetachedTabs = new Set();
+const syncTabGaps = new Map();
+
+function openSyncedTabGap(tabId, target, pageUrl, title, detail) {
+    if (syncTabGaps.get(tabId)?.sessionId === target.sessionId) return;
+    const event = {id: crypto.randomUUID(), time: Date.now(), tabId};
+    const data = {gapType: 'chrome-tab', pageUrl, title, detail};
+    const pending = recordSyncedEvent('capture-gap', data, event, target);
+    syncTabGaps.set(tabId, {sessionId: target.sessionId, event, data, pending});
+    void pending.catch(error => console.warn('Could not record the capture gap:', error.message));
+}
+
+function closeSyncedTabGap(tabId, target) {
+    const gap = syncTabGaps.get(tabId);
+    if (!gap) return;
+    syncTabGaps.delete(tabId);
+    if (gap.sessionId !== target.sessionId) return;
+    const resumedAt = Date.now();
+    void gap.pending.catch(() => {}).then(() =>
+        recordSyncedEvent('capture-gap', {...gap.data, resumedAt}, gap.event, target))
+        .catch(error => console.warn('Could not record capture recovery:', error.message));
+}
 
 async function refreshSyncedCapture() {
     const tabs = await chrome.tabs.query({});
@@ -45,6 +66,7 @@ function refreshSyncedTab(tabId, url, provisional = false) {
                     .map(child => sendCaptureCommand(child, domain + '.enable')));
             }
             if (newConnection) await sendCaptureCommand(root, 'Target.setAutoAttach', childTargets);
+            closeSyncedTabGap(tabId, desired);
         } catch (error) {
             session.syncCapture = undefined;
             if (session.targets && !isCaptureDomainActive(session, 'Network') && !isCaptureDomainActive(session, 'Runtime')) {
@@ -53,8 +75,7 @@ function refreshSyncedTab(tabId, url, provisional = false) {
             // Chrome may still be on a restricted URL before the new page commits.
             if (provisional) return;
             syncDetachedTabs.add(tabId);
-            void recordSyncedEvent('capture-gap', {pageUrl: url, title: 'Could not record this tab', detail: error.message},
-                {tabId}, desired);
+            openSyncedTabGap(tabId, desired, url, 'Could not record this tab', error.message);
         }
     });
 }
@@ -158,11 +179,14 @@ function syncCaptureDetached(session, reason) {
     const {target} = session.syncCapture;
     session.syncCapture = undefined;
     syncDetachedTabs.add(session.tabId);
-    void recordSyncedEvent('capture-gap', {pageUrl: session.pageUrl, title: 'Chrome ended capture on this tab', detail: reason},
-        {tabId: session.tabId}, target);
+    openSyncedTabGap(session.tabId, target, session.pageUrl, 'Chrome ended capture on this tab', reason);
 }
 
 globalThis.observatronSyncNetwork = {
     tab: refreshSyncedTab, refresh: refreshSyncedCapture, network: syncNetworkEvent, closeRequests: endSyncedRequests,
-    detached: syncCaptureDetached, closed: tabId => syncDetachedTabs.delete(tabId)
+    detached: syncCaptureDetached,
+    closed(tabId) {
+        syncDetachedTabs.delete(tabId);
+        syncTabGaps.delete(tabId);
+    }
 };

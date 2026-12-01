@@ -31,7 +31,8 @@ clearAccessibilityButton.addEventListener('click', async () => {
 accessibilityButton.addEventListener('click', () => checkAccessibility());
 responsiveAccessibilityButton.addEventListener('click', () => checkAccessibility(true));
 
-async function checkAccessibility(responsive = false) {
+async function checkAccessibility(responsive = false, authorizedTab) {
+    if (authorizedTab && manualAccessibilityScan) throw new Error('An accessibility review is already running.');
     manualAccessibilityScan = true;
 
     try {
@@ -40,7 +41,7 @@ async function checkAccessibility(responsive = false) {
         await releaseAccessibilityResults(previousScan);
         accessibilityStatus.textContent = responsive
             ? `Checking accessibility at ${responsiveAccessibilityWidths.join(', ')} px…` : 'Checking accessibility…';
-        const tab = await requireObservedPanelTarget();
+        const tab = authorizedTab ?? await requireObservedPanelTarget();
 
         if (tab?.id === undefined || !/^https?:\/\//.test(tab.url || '')) {
             accessibilityStatus.textContent = 'Open the Observatron side panel or DevTools panel on an HTTP or HTTPS page to check it.';
@@ -51,8 +52,11 @@ async function checkAccessibility(responsive = false) {
             : await scanPageAccessibility(tab.id);
         if (result.url !== tab.url) throw new Error('The target page changed. Run the check again.');
         await pageAccessibilityReport.save(tab, result);
+        if (authorizedTab) return responsive ? {viewports: result.viewports?.length ?? 0}
+            : {violations: result.violations?.length ?? 0, needsReview: result.needsReview?.length ?? 0};
     } catch (error) {
         accessibilityStatus.textContent = `Could not check accessibility. ${error.message}`;
+        if (authorizedTab) throw error;
     } finally {
         manualAccessibilityScan = false;
         updateAccessibilityProgress();

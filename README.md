@@ -163,6 +163,8 @@ From **Archives**, select **Restore session** for a stored archive, or choose a 
 
 Each session page shows **Sync health** with the last successful upload, the extension's last check-in, pending events and files, and the number of tabs capturing traffic and console messages. Select **Show capture gaps** to review why capture paused or ended. The dashboard distinguishes an offline extension from a connected session waiting for its first capture. A finished session stays live while the extension reports pending uploads.
 
+Session pages label when a session started and when it finished. Capture gaps show when Chrome lost capture or when the proxy detected an error. Observatron shows a duration when it recorded recovery. Otherwise it shows the next relevant captured request or the time remaining before the session finished, when available.
+
 Open a session’s **Triage** view to see open bugs and grouped HTTP failures, console errors and warnings, review findings, and monitor findings. Filter the groups by category or text, then expand a group for links to the individual timeline entries.
 
 Save a note such as `* before checkout` to mark a checkpoint. In the synced session, open **Checkpoints**, select the note, and choose **Show activity since this note**. The timeline starts just after the checkpoint and shows activity from its original tab when available. Choose **Show full timeline** to return to the session timeline.
@@ -171,11 +173,21 @@ Open **Saved Queries** on a session to name and save filters for reuse. For exam
 
 Use **Search** to find text across captured events, including request URLs, retained HTTP bodies, console messages, and notes. Filter by session or event type and open the matching timeline entry. Use **Compare** to select a baseline and candidate session and see new, recurring, or resolved findings alongside capture counts. Resolved means a finding appeared in the baseline and was absent from the candidate’s capture. Restore a session from its ZIP to search or compare its archived data.
 
-### Read-only MCP
+### MCP access
 
-Select **Read-only MCP → Show read-only key** in the dashboard. Add the displayed URL to an MCP client that supports Streamable HTTP. The default URL is `http://127.0.0.1:37685/mcp`. Configure the `Authorization` header as `Bearer <read-only key>`. The server issues a separate key for MCP and accepts connections on localhost.
+Select **MCP access** in the dashboard to choose **Read-only** or **Read and write** and copy its key. Add the displayed URL to an MCP client that supports Streamable HTTP. The default URL is `http://127.0.0.1:37685/mcp`. Set the `Authorization` header to `Bearer <key>`. The two keys grant different access at the same local endpoint. The extension pairs using its own key.
 
 Clients can list sessions, read charters and timelines, search captured events, inspect an event, list checkpoints, compare sessions, and run existing saved queries across a whole session or between two checkpoints. `get_event` can include captured HTTP text bodies when requested. A completed attachment can be downloaded using the returned URL and the same bearer key. The endpoint gives the client read access to synced and restored session data, so share the key with clients you trust.
+
+Use `get_options` to read the general Options settings from connected Chrome profiles. A read-only key is sufficient. With the write key and browser controls enabled, `update_options` accepts a `targetId` and an `options` object containing the fields to change, such as `{"sidepanelTheme":"dark","onPageLoadAccessibilityReview":true}`. Check `get_browser_command` for completion. Changes appear in the extension's Options and persist across restarts.
+
+Use the write key to create or update a note in a synced session. `create_note` saves directly to the server, even with Chrome closed, and can link completed screenshots, recordings, or saved pages from that session. Enter a `requestId` to safely retry the same creation. `update_note` can change the text, type, or status. The paired extension receives changes over WebSocket and catches up on reconnect. Restored sessions are snapshots and remain read-only.
+
+To let the MCP client trigger browser actions, keep **Enable MCP controls** selected when pairing in **Options → Local Server**. You can change it there at any time. Options shows the paired address and whether the server is reachable. The checkbox starts off for existing pairings until you enable it.
+
+MCP follows the active monitored tab. `list_browser_controls` supplies the target ID and supported actions. The target changes when the page, tab, or session changes. MCP can start a new synced session or change Options before session syncing begins. Open the Observatron side panel for actions that use it, such as recordings and reviews. `run_browser_action` returns a command ID, and `get_browser_command` reports its result.
+
+Supported browser actions include screenshots and saved pages, region and element recordings, page reviews, live monitors, the HUD, observation, and session management. Region capture asks you to drag on the page. Element capture uses your last clicked element or the DevTools selection. Click the Observatron toolbar icon on the target tab to grant Chrome's video capture access. Pass `saveWithNote` when starting a recording to add the file to the browser note draft when it is saved. To create a server note with the recording instead, find the completed attachment in the session timeline and pass its event ID in `attachmentIds`. [Chrome tab capture](https://developer.chrome.com/docs/extensions/reference/api/tabCapture)
 
 ### Capture traffic with mitmproxy
 
@@ -467,9 +479,12 @@ show notes in side-bar
 
 # Versions
 
+- 1.0.11
+   - Added a separate MCP write key to create or update synced notes directly on the server and mirror them into the extension over WebSocket.
+   - Added page-level MCP controls for screenshots, video, page reviews, live monitors, the HUD, observation, and session syncing.
 - 1.0.10
    - Added **Also save event files** for synced sessions. New synced sessions use the server for automatic event files and evidence by default. Local copies can be enabled per session.
-   - Added a [read-only MCP endpoint](#read-only-mcp) for sessions, events, checkpoints, searches, comparisons, and saved queries.
+   - Added a [read-only MCP endpoint](#mcp-access) for sessions, events, checkpoints, searches, comparisons, and saved queries.
 - 1.0.9
    - Capture HTTP traffic through mitmproxy with live collection or import after capture. Keep Observatron's traffic monitors running and choose whether to sync its raw traffic as well. Review capture status and errors in Observatron and on the session dashboard.
    - Match duplicate Observatron and mitmproxy requests in the dashboard’s **Traffic** view and filter matched entries by their originating Chrome tab.

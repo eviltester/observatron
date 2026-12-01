@@ -1,6 +1,6 @@
 {
   "name": "observatron",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "A Chrome browser extension for exploratory testing observation",
   "main": "index.js",
   "scripts": {
@@ -50,6 +50,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.1",
     "zod": "4.6.7"
   }
 }

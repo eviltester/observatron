@@ -2,11 +2,12 @@
 
 let selectingRegion = false;
 
-function selectRegionScreenshot(tab, downloadRegion) {
-    return selectPageRegion(tab, selection => sendPanelAction('captureScreenshotRegion', tab, {selection, downloadRegion}));
+function selectRegionScreenshot(tab, downloadRegion, signal) {
+    return selectPageRegion(tab, selection => sendPanelAction('captureScreenshotRegion', tab, {selection, downloadRegion}), signal);
 }
 
-async function selectPageRegion(tab, useRegion) {
+async function selectPageRegion(tab, useRegion, signal) {
+    signal?.throwIfAborted();
     if (!tab.active) throw new Error('Activate the target page before capturing a region.');
     if (selectingRegion) throw new Error('Finish or cancel the current region selection first.');
     selectingRegion = true;
@@ -53,6 +54,7 @@ async function selectPageRegion(tab, useRegion) {
     chrome.webNavigation.onBeforeNavigate.addListener(onNavigation);
     window.addEventListener('keydown', onEscape, true);
     window.addEventListener('pagehide', cancel);
+    signal?.addEventListener('abort', cancel, {once: true});
 
     try {
         const selecting = async () => {
@@ -80,6 +82,7 @@ async function selectPageRegion(tab, useRegion) {
         chrome.webNavigation.onBeforeNavigate.removeListener(onNavigation);
         window.removeEventListener('keydown', onEscape, true);
         window.removeEventListener('pagehide', cancel);
+        signal?.removeEventListener('abort', cancel);
         selectingRegion = false;
     }
 }

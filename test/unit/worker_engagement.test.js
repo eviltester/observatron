@@ -56,6 +56,21 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
 }
 
 describe('worker engagement', () => {
+  it('validates remote settings and preserves concurrent option edits', async () => {
+    const storage = {observatron: {onClickEvents: false}}
+    const {context} = startWorker(storage)
+    await runInContext('optionsReady', context)
+    expect(() => runInContext('validateMcpOptionEdits({engaged: false})', context)).toThrow(/cannot be changed/)
+    expect(() => runInContext('validateMcpOptionEdits({sidepanelTextScale: 301})', context)).toThrow(/Invalid value/)
+    const edits = runInContext('validateMcpOptionEdits({sidepanelTheme: "dark", observedDomains: "EXAMPLE.com\\nexample.com"})', context)
+    expect(edits).toEqual({sidepanelTheme: 'dark', observedDomains: 'example.com'})
+    await runInContext(`Promise.all([
+      writeObservatronOptions(current => ({...current, ...validateMcpOptionEdits({sidepanelTheme: "dark"})})),
+      writeObservatronOptions(current => ({...current, ...validateMcpOptionEdits({autoConsoleLogging: true})}))
+    ])`, context)
+    expect(storage.observatron).toMatchObject({sidepanelTheme: 'dark', autoConsoleLogging: true, onClickEvents: false})
+  })
+
   it('waits for the saved hostname before handling a waking navigation and status request', async () => {
     const storage = {
       observatron: { engaged: true, onPageLoad: false, onPageLoadDetectHtmlComments: true },

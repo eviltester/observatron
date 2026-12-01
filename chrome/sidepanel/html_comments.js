@@ -1,5 +1,7 @@
 'use strict';
 
+let runHtmlCommentsReview;
+
 {
     const scanButton = document.getElementById('scan-html-comments');
     const clearButton = document.getElementById('clear-html-comments');
@@ -79,25 +81,29 @@
         }
     });
 
-    scanButton.addEventListener('click', async () => {
+    runHtmlCommentsReview = async (authorizedTab, documentId) => {
+        if (manualScan) throw new Error('An HTML comments review is already running.');
         manualScan = true;
         renderReport();
         status.textContent = 'Scanning for HTML comments…';
 
         try {
-            const tab = await requireObservedPanelTarget();
-            const result = await chrome.tabs.sendMessage(tab.id, {method: 'scanCommentsForSave'}, {frameId: 0});
+            const tab = authorizedTab ?? await requireObservedPanelTarget();
+            const result = await chrome.tabs.sendMessage(tab.id, {method: 'scanCommentsForSave'}, documentId ? {documentId} : {frameId: 0});
             if (result?.url !== tab.url) throw new Error('The target page changed. Run the check again.');
             const observedAt = new Date().toISOString();
             await pageReport.save(tab, {...result, observedAt, ...await readNoteViewport(tab.id, tab.url)});
-        } catch {
+            return {comments: result.comments.length};
+        } catch (error) {
             status.textContent = 'Could not scan for HTML comments. Open or reload an HTTP or HTTPS page and try again.';
+            if (authorizedTab) throw error;
         } finally {
             manualScan = false;
             updateProgress();
             clearButton.disabled = scanButton.disabled;
         }
-    });
+    };
+    scanButton.addEventListener('click', () => { void runHtmlCommentsReview(); });
 
     exportButton.addEventListener('click', async () => {
         const currentReport = report;

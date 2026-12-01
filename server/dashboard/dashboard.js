@@ -130,6 +130,9 @@ const storageSize = bytes => {
     return bytes < 1024 ** 2 ? format.format(bytes / 1024) + ' KiB' : format.format(bytes / 1024 ** 2) + ' MiB';
 };
 const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
+const sessionDates = ({startedAt, endedAt}) => [startedAt && 'Started ' + moment(startedAt), endedAt && 'Finished ' + moment(endedAt)].filter(Boolean);
+const sessionTiming = session => [session.state !== 'finished' || !session.endedAt ? sessionState(session.state) : undefined,
+    ...sessionDates(session)].filter(Boolean);
 const eventLink = (session, id) => '/session/' + encodeURIComponent(session) + '?' + new URLSearchParams({event: id});
 const isCheckpoint = event => event.kind === 'note' && event.data.type === 'checkpoint';
 const trafficSourceName = event => event.match ? 'Observatron + mitmproxy' : event.data.source === 'mitmproxy' ? 'mitmproxy' : 'Observatron';
@@ -288,7 +291,7 @@ async function loadSessions() {
             link.dataset.session = session.id;
             const title = element(link, 'span');
             element(title, 'strong', session.name);
-            element(title, 'small', sessionState(session.state) + ' · ' + moment(session.startedAt));
+            element(title, 'small', sessionTiming(session).join(' · '));
             const summary = element(link, 'span');
             element(summary, 'small', count(session.observations) + ' captured · ' + count(session.notes) + ' notes');
             if (session.lastActivity !== null) element(summary, 'small', 'Latest activity · ' + moment(session.lastActivity));
@@ -305,7 +308,7 @@ async function loadSession() {
     document.title = session.name + ' | Observatron Server';
     el('compare-from-session').href = '/compare?' + new URLSearchParams({baseline: sessionId});
     el('session-title').textContent = session.name;
-    el('session-meta').textContent = [sessionState(session.state), session.imported && 'Imported snapshot', moment(session.startedAt), session.environment?.browser,
+    el('session-meta').textContent = [session.imported && 'Imported snapshot', ...sessionTiming(session), session.environment?.browser,
         session.environment?.browserVersion, session.environment?.os, session.environment?.applicationEnvironment,
         session.environment?.applicationBuild].filter(Boolean).join(' · ');
     el('charter').textContent = session.charter || '';
@@ -473,7 +476,8 @@ async function renderEventResults(result, append, emptyText, forward) {
         button.type = 'button';
         button.setAttribute('aria-pressed', String(selectedEvent?.id === event.id));
         const label = isCheckpoint(event) ? 'Checkpoint' : labels[event.kind] || event.kind;
-        element(button, 'small', [moment(event.time), label, event.kind === 'request' && trafficSourceName(event), event.tab].filter(Boolean).join(' · '));
+        element(button, 'small', [event.gap ? event.gap.timestampLabel + ' ' + moment(event.time) : moment(event.time),
+            label, event.kind === 'request' && trafficSourceName(event), event.tab].filter(Boolean).join(' · '));
         element(button, 'strong', event.title);
         button.addEventListener('click', () => {
             list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
@@ -714,6 +718,38 @@ function evidence(parent, event) {
     }
 }
 
+function gapDuration(milliseconds) {
+    if (milliseconds < 1000) return Math.round(milliseconds) + ' ms';
+    const seconds = Math.round(milliseconds / 1000);
+    const minutes = Math.floor(seconds / 60);
+    return (minutes ? minutes + ' min ' : '') + (seconds % 60) + ' sec';
+}
+
+function renderCaptureGap(event) {
+    const {gap = {}, data, time, tab} = event;
+    const reason = data.detail === 'canceled_by_user' ? 'Chrome cancelled the debugger connection.' : data.detail;
+    const rows = [[gap.timestampLabel ?? 'Recorded at', moment(time)], ['Tab', tab], ['Reason', reason]];
+    if (gap.resumedAt !== undefined) {
+        rows.push(['Capture resumed at', moment(gap.resumedAt)], ['Duration', gapDuration(gap.durationMs)]);
+    } else {
+        rows.push(['Duration', 'Unknown']);
+        if (gap.sameTab) rows.push(['Next captured request on this tab', `${moment(gap.nextTrafficAt)} (${gapDuration(gap.elapsedMs)} later)`]);
+        else if (gap.nextTrafficAt !== undefined) {
+            rows.push(['Next captured proxy request', `${moment(gap.nextTrafficAt)} (${gapDuration(gap.nextTrafficAt - time)} later)`]);
+        }
+        if (gap.sessionEndedAt !== undefined) {
+            rows.push(['Capture recovery', 'No further Chrome traffic recorded on this tab'],
+                ['Session finished at', `${moment(gap.sessionEndedAt)} (${gapDuration(gap.elapsedMs)} after the gap started)`]);
+        }
+    }
+    const facts = element(eventDetail, 'dl');
+    for (const [label, value] of rows) {
+        if (!value) continue;
+        element(facts, 'dt', label);
+        element(facts, 'dd', value);
+    }
+}
+
 async function inspect(event) {
     selectedEvent = event;
     refreshSelectedNote = false;
@@ -721,6 +757,7 @@ async function inspect(event) {
     eventDetail.hidden = false;
     eventDetail.replaceChildren();
     element(eventDetail, 'h3', event.title);
+    if (event.kind === 'capture-gap') { renderCaptureGap(event); return; }
     element(eventDetail, 'small', moment(event.time) + (event.tab ? ' · ' + event.tab : ''));
     if (event.kind === 'attachment') { evidence(eventDetail, event); return; }
     if (event.kind === 'request') {
@@ -848,32 +885,78 @@ const mcpDialog = el('mcp-dialog');
 const mcpKey = el('mcp-key');
 const mcpShowKey = el('mcp-show-key');
 const mcpStatus = el('mcp-status');
+const mcpKeyType = el('mcp-key-type');
+const mcpTools = el('mcp-tools');
+const mcpToolsStatus = el('mcp-tools-status');
+let mcpSelection = 0;
+let mcpToolsLoading = false;
+
+async function loadMcpTools() {
+    if (mcpToolsLoading) return;
+    mcpToolsLoading = true;
+    mcpToolsStatus.hidden = false;
+    mcpToolsStatus.textContent = 'Loading available tools…';
+    try {
+        const catalog = await get('mcp-tools');
+        for (const access of ['read', 'write']) {
+            const list = el(`mcp-${access}-tools`);
+            list.replaceChildren();
+            for (const {name, description} of catalog[access]) {
+                const item = element(list, 'li');
+                element(item, 'code', name);
+                element(item, 'span', description);
+            }
+        }
+        mcpTools.hidden = false;
+        mcpToolsStatus.hidden = true;
+    } catch (error) {
+        mcpToolsStatus.textContent = `Could not load the available tools. ${error.message}`;
+    } finally {
+        mcpToolsLoading = false;
+    }
+}
+
+function resetMcpKey() {
+    mcpSelection++;
+    const write = mcpKeyType.value === 'write';
+    mcpKey.value = '';
+    el('mcp-key-result').hidden = true;
+    el('mcp-write-info').hidden = !write;
+    el('mcp-key-label').textContent = write ? 'Read and write key' : 'Read-only key';
+    mcpShowKey.textContent = write ? 'Show write key' : 'Show read-only key';
+    mcpShowKey.hidden = false;
+    mcpShowKey.disabled = false;
+    mcpStatus.textContent = '';
+}
+mcpKeyType.addEventListener('change', resetMcpKey);
 el('mcp-access').addEventListener('click', () => {
     el('mcp-address').textContent = location.origin + '/mcp';
-    el('mcp-key-result').hidden = true;
-    mcpShowKey.hidden = false;
-    mcpStatus.textContent = '';
+    mcpKeyType.value = 'read';
+    resetMcpKey();
     mcpDialog.showModal();
+    void loadMcpTools();
 });
-mcpDialog.addEventListener('close', () => { mcpKey.value = ''; });
+mcpDialog.addEventListener('close', resetMcpKey);
 mcpShowKey.addEventListener('click', async () => {
     mcpShowKey.disabled = true;
+    const selection = mcpSelection;
+    const path = mcpKeyType.value === 'write' ? 'mcp-write-access' : 'mcp-access';
     try {
-        const {url, key} = await (await api('mcp-access', {method: 'POST'})).json();
-        if (!mcpDialog.open) return;
+        const {url, key} = await (await api(path, {method: 'POST'})).json();
+        if (!mcpDialog.open || selection !== mcpSelection) return;
         el('mcp-address').textContent = url;
         mcpKey.value = key;
         el('mcp-key-result').hidden = false;
         mcpShowKey.hidden = true;
         mcpStatus.textContent = '';
         el('mcp-copy-key').focus();
-    } catch (error) { mcpStatus.textContent = error.message; }
-    finally { mcpShowKey.disabled = false; }
+    } catch (error) { if (selection === mcpSelection) mcpStatus.textContent = error.message; }
+    finally { if (selection === mcpSelection) mcpShowKey.disabled = false; }
 });
 el('mcp-copy-key').addEventListener('click', async () => {
     try {
         await navigator.clipboard.writeText(mcpKey.value);
-        mcpStatus.textContent = 'Read-only key copied.';
+        mcpStatus.textContent = 'MCP key copied.';
     } catch {
         mcpKey.select();
         mcpStatus.textContent = 'Copy the selected key.';

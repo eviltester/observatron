@@ -4,7 +4,7 @@
   // Import other scripts
  importScripts('observatron_options.js', 'context_menu.js', 'filenames.js', 'shared.js', 'traffic_rules.js',
    'capture_report.js', 'capture_worker.js', 'accessibility_scan.js', 'hud_status.js', 'actions_history.js', 'recent_activity.js',
-   'sync_outbox.js', 'sync_redaction.js', 'sync_proxy.js', 'session_sync.js', 'sync_network.js');
+   'sync_outbox.js', 'sync_redaction.js', 'sync_proxy.js', 'session_sync.js', 'sync_network.js', 'browser_channel.js');
 
  // Import testable utility functions
  importScripts('note_parser.js', 'geometry_utils.js', 'worker_screenshot_utils.js');
@@ -22,6 +22,7 @@ const optionsReady = restoreOptions();
 void optionsReady.then(() => globalThis.observatronSync?.restore());
 let engagementChange = optionsReady;
 let sessionWrite = optionsReady;
+let optionsWrite = optionsReady;
 let trafficRulesWrite = Promise.resolve();
 let noteWrite = Promise.resolve();
 let lastNoteId = 0;
@@ -44,6 +45,7 @@ const brokenAssetOptions = {
 chrome.storage.onChanged.addListener((changes, namespace) => {
   optionsReady.then(() => {
     storageHasChanged(changes, namespace);
+    if (namespace === 'local' && changes.observatron && typeof publishBrowserOptions === 'function') publishBrowserOptions();
     if (namespace === 'local' && changes.observatron_notes) {
       const {oldValue, newValue} = changes.observatron_notes;
       void globalThis.observatronSync?.notes(oldValue, newValue);
@@ -378,6 +380,14 @@ function requestMethodHandler(request, sender, sendResponse){
     return true;
   }
 
+  if (request.method === 'saveObservatronOptions') {
+    if (![chrome.runtime.getURL('sidepanel/sidepanel.html'), chrome.runtime.getURL('options/options_page.html')].includes(sender.url)) return false;
+    writeObservatronOptions(current => ({...current, ...request.edits})).then(
+      next => sendResponse({success: true, options: next}), error => sendResponse({error: error.message})
+    );
+    return true;
+  }
+
   if (request.method === 'readActionsHistory') {
     if (![chrome.runtime.getURL('sidepanel/sidepanel.html'), chrome.runtime.getURL('options/options_page.html')].includes(sender.url)) return false;
     readActionsHistory(request.offset, request.summary === true).then(sendResponse, error => sendResponse({error: error.message}));
@@ -658,11 +668,19 @@ async function setObserving(tab) {
 
 async function saveObservedDomain(host, engaged, additional = {}) {
   if (host === '') throw new Error('Open an HTTP or HTTPS page to add its domain.');
-  const {observatron} = await chrome.storage.local.get('observatron');
-  const next = {...options, ...migratePageReviewOptions(observatron), engaged};
-  if (host) next.observedDomains = observedDomainPatterns(`${next.observedDomains}\n${host}`).join('\n');
-  await chrome.storage.local.set({observatron: next, ...additional});
-  options = next;
+  options = await writeObservatronOptions(current => ({...current, engaged,
+    observedDomains: host ? observedDomainPatterns(`${current.observedDomains}\n${host}`).join('\n') : current.observedDomains}), additional);
+}
+
+function writeObservatronOptions(edit, additional = {}) {
+  const write = optionsWrite.then(async () => {
+    const {observatron} = await chrome.storage.local.get('observatron');
+    const next = edit({...getDefaultOptions(), ...migratePageReviewOptions(observatron)});
+    await chrome.storage.local.set({observatron: next, ...additional});
+    return next;
+  });
+  optionsWrite = write.catch(() => {});
+  return write;
 }
 
 function updateActionStatus(){
@@ -890,7 +908,7 @@ function updateNotes(edit) {
     // Keep user edits and findings from concurrent page-load checks in the same collection.
     const saved = noteWrite.then(async () => {
         const {observatron_notes = []} = await chrome.storage.local.get('observatron_notes');
-        edit(observatron_notes);
+        if (edit(observatron_notes) === false) return;
         await chrome.storage.local.set({observatron_notes});
     });
     noteWrite = saved.catch(() => {});
@@ -1552,17 +1570,18 @@ async function handlePanelPageAction({method, tabId, pageUrl, noteText, withScre
   if (method === 'captureScreenshotRegion') return captureScreenshotRegion(tabId, pageUrl, selection, downloadRegion === true, output);
   if (method === 'savePage') {
     await requireObservedPanelTab(tabId, pageUrl);
-    await captureObservedPageFile(tabId, output);
-    return;
+    return {filename: await captureObservedPageFile(tabId, output)};
   }
   if (method === 'takeScreenshot') {
-    await downloadObservedEvidence(panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg'), '', output), output, {tabId});
-    return;
+    const asset = panelScreenshotAsset(await capturePanelTab(tabId, pageUrl, 'jpeg'), '', output);
+    await downloadObservedEvidence(asset, output, {tabId});
+    return {filename: asset.filename};
   }
   if (method === 'takeElementScreenshot' || method === 'capturePanelElementScreenshot') {
     const url = await captureSelectedElement(tabId, pageUrl, element);
-    await downloadObservedEvidence({url, filename: outputFilename('element_screenshot', 'png', output)}, output, {tabId});
-    return;
+    const filename = outputFilename('element_screenshot', 'png', output);
+    await downloadObservedEvidence({url, filename}, output, {tabId});
+    return {filename};
   }
 
   const requestedAt = Date.now();

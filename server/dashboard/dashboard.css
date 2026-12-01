@@ -125,6 +125,13 @@ dialog::backdrop { background: #10182099; }
 dialog > * + * { margin-top: 12px; }
 .key-row { margin-top: 4px; }
 .key-row input { flex: 1; min-width: 12ch; font-family: ui-monospace, monospace; }
+#mcp-dialog { width: min(760px, calc(100% - 28px)); }
+#mcp-tools:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 18px; }
+#mcp-tools section { border-top: 1px solid var(--line); padding-top: 12px; }
+#mcp-tools h3 { margin: 0; }
+#mcp-tools ul { padding-inline-start: 18px; margin-block: 8px 0; }
+#mcp-tools li + li { margin-top: 8px; }
+#mcp-tools li span { display: block; }
 #pairing-status { color: var(--muted); }
 @media (max-width: 760px) {
     .events-layout:has(.event-detail:not([hidden])) { grid-template-columns: 1fr; }

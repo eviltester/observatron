@@ -4,8 +4,11 @@ const syncAlarm = 'observatron-sync-retry';
 const syncStateKey = 'observatronSyncRecording';
 const syncStatusKey = 'observatronSyncStatus';
 const syncPairKey = 'observatronSyncPairing';
+const syncMcpControlsKey = 'observatronSyncMcpControls';
 const {syncRedactText, syncRedactUrl, syncRedactValue, syncTextBody} = globalThis.observatronSyncRedaction;
 let syncPairing;
+let syncMcpControlsEnabled = false;
+let syncPairWrite = Promise.resolve();
 let syncRecording;
 let syncRunId;
 let syncClientId;
@@ -28,6 +31,8 @@ function syncStatus() {
     const target = sessionSyncTarget(session);
     const state = target && target.sessionId === syncRecording?.sessionId ? syncRecording.state : target ? 'finished' : undefined;
     return {paired: Boolean(syncPairing), origin: syncPairing?.origin, connection: syncConnection, error: syncFailure,
+        mcpControlsEnabled: syncMcpControlsEnabled,
+        mcpControlsReady: typeof browserChannelReady === 'function' && browserChannelReady(),
         pending: syncUsage.count, bytes: syncUsage.bytes, state, sessionId: syncRecording?.sessionId,
         currentSession: session && {id: session.id, name: session.name},
         saveEventFiles: target ? sessionSavesEventFiles(session) : undefined,
@@ -36,7 +41,8 @@ function syncStatus() {
         lastSynced: syncLastSaved};
 }
 
-function publishSyncStatus() {
+function publishSyncStatus(refreshChannel = true) {
+    if (refreshChannel && typeof refreshBrowserChannel === 'function') refreshBrowserChannel();
     scheduleSyncHealth();
     if (syncStatusTimer !== undefined) return;
     syncStatusTimer = setTimeout(() => {
@@ -300,10 +306,12 @@ async function syncSessionEdit(session) {
 async function syncNotes(before, after) {
     await restoreSessionSync();
     if (!syncPairing) return;
-    const previous = new Map((before ?? []).map(note => [note.id, JSON.stringify(note)]));
+    const previous = new Map((before ?? []).map(note => [note.id, note]));
     const items = [];
     for (const note of after ?? []) {
-        if (previous.get(note.id) === JSON.stringify(note)) continue;
+        const prior = previous.get(note.id);
+        if (JSON.stringify(prior) === JSON.stringify(note)) continue;
+        if ((note.mcpRevision ?? 0) > (prior?.mcpRevision ?? 0)) continue;
         const target = sessionSyncTarget(sessions.find(session => session.id === note.sessionId));
         if (!target || target.serverId !== syncPairing.serverId) continue;
         const time = Date.parse(note.timestamp);
@@ -317,8 +325,9 @@ async function syncNotes(before, after) {
 function restoreSessionSync() {
     if (!syncReady) {
         syncReady = (async () => {
-            const stored = await chrome.storage.local.get([syncPairKey, syncStateKey, 'observatronSyncClientId']);
+            const stored = await chrome.storage.local.get([syncPairKey, syncMcpControlsKey, syncStateKey, 'observatronSyncClientId']);
             syncPairing = stored[syncPairKey];
+            syncMcpControlsEnabled = Boolean(syncPairing && stored[syncMcpControlsKey] === true);
             syncRecording = stored[syncStateKey];
             syncClientId = stored.observatronSyncClientId;
             await restoreSyncProxy();
@@ -354,7 +363,7 @@ function restoreSessionSync() {
     return syncReady;
 }
 
-async function pairSyncServer(address, key) {
+async function pairSyncServer(address, key, enableMcpControls) {
     const url = new URL(address);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password ||
         url.pathname !== '/' || url.search || url.hash || typeof key !== 'string' || !/^[a-f\d]{64}$/i.test(key)) {
@@ -371,12 +380,16 @@ async function pairSyncServer(address, key) {
         syncRecording = undefined;
         await chrome.storage.local.remove(syncStateKey);
     }
-    syncPairing = {...pair, serverId, chunkSize};
+    const nextPairing = {...pair, serverId, chunkSize};
+    const controlsEnabled = typeof enableMcpControls === 'boolean' ? enableMcpControls
+        : Boolean(syncPairing?.serverId === serverId && syncMcpControlsEnabled);
     const {observatronSyncRun} = await chrome.storage.session.get('observatronSyncRun');
     syncRunId = observatronSyncRun || crypto.randomUUID();
     await chrome.storage.session.set({observatronSyncRun: syncRunId});
     syncClientId ??= crypto.randomUUID();
-    await chrome.storage.local.set({[syncPairKey]: syncPairing, observatronSyncClientId: syncClientId});
+    await chrome.storage.local.set({[syncPairKey]: nextPairing, [syncMcpControlsKey]: controlsEnabled, observatronSyncClientId: syncClientId});
+    syncPairing = nextPairing;
+    syncMcpControlsEnabled = controlsEnabled;
     await chrome.alarms.create(syncAlarm, {periodInMinutes: 0.5});
     markSyncOnline();
     scheduleSyncFlush();
@@ -384,7 +397,20 @@ async function pairSyncServer(address, key) {
 
 async function handleSyncUi(request) {
     await restoreSessionSync();
-    if (request.action === 'pair') await pairSyncServer(request.origin, request.key);
+    if (request.action === 'pair' || request.action === 'mcp-controls') {
+        const write = syncPairWrite.then(async () => {
+            if (request.action === 'pair') {
+                await pairSyncServer(request.origin, request.key, request.enableMcpControls);
+            } else {
+                if (!syncPairing || typeof request.enabled !== 'boolean') throw new Error('Pair Observatron Server first.');
+                await chrome.storage.local.set({[syncMcpControlsKey]: request.enabled});
+                syncMcpControlsEnabled = request.enabled;
+                publishSyncStatus();
+            }
+        });
+        syncPairWrite = write.catch(() => {});
+        await write;
+    }
     if (request.action === 'retry') {
         await flushSyncOutbox();
         await refreshSyncProxy();

@@ -209,3 +209,37 @@ function migratePageReviewOptions(stored) {
     if (current.brokenImagesOutput === undefined && current.reportBrokenImages === true) current.brokenImagesOutput = 'notes';
     return current;
 }
+
+function validateMcpOptionEdits(edits) {
+    if (!edits || typeof edits !== 'object' || Array.isArray(edits) || !Object.keys(edits).length) {
+        throw new Error('Provide at least one option to change.');
+    }
+    const defaults = getDefaultOptions();
+    const choices = {
+        sidepanelTheme: ['system', 'light', 'dark'],
+        sidepanelTextSize: ['small', 'default', 'large', 'extra-large', 'custom', 'tab-zoom'],
+        folderStructure: ['flat', 'nested']
+    };
+    const next = {};
+    for (const [key, value] of Object.entries(edits)) {
+        if (!Object.hasOwn(defaults, key) || key === 'engaged') throw new Error(`Option ${key} cannot be changed here.`);
+        let valid;
+        if (key === 'actionsHistoryLimit') valid = value === null || actionsHistoryLimit(value) !== null;
+        else if (key === 'sidepanelTextScale') valid = Number.isInteger(value) && value >= 50 && value <= 300;
+        else if (key === 'performanceResourceLimits' || key === 'compatibilityBrowserVersions') {
+            const object = value && typeof value === 'object' && !Array.isArray(value);
+            valid = object && (key === 'performanceResourceLimits'
+                ? Object.entries(value).every(([resource, limit]) => Object.hasOwn(performanceResourceLabels, resource) &&
+                    Number.isInteger(limit) && limit >= 1 && limit <= 1048576)
+                : compatibilityTargets(value).length === Object.keys(value).length);
+        } else if (Object.hasOwn(choices, key)) valid = choices[key].includes(value);
+        else if (key.endsWith('Output')) valid = ['report', 'notes'].includes(value);
+        else if (typeof defaults[key] === 'number') valid = Number.isSafeInteger(value) && value >= 0;
+        else if (typeof defaults[key] === 'boolean') valid = typeof value === 'boolean';
+        else valid = typeof value === 'string' && value.length <= (key === 'sessionName' ? 20 : 16000);
+        if (!valid) throw new Error(`Invalid value for ${key}.`);
+        if (key === 'trafficIgnoredUrls' || key === 'networkErrorsIgnoredUrls') compileIgnoredUrls(value);
+        next[key] = key === 'observedDomains' ? observedDomainPatterns(value).join('\n') : value;
+    }
+    return next;
+}

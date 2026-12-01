@@ -16,15 +16,21 @@ import { collectSessionTriage, triageCategories } from './session_triage.js';
 import { compareIssueGroups, searchExcerpt } from './session_query.js';
 import { createProxyCapture } from './proxy_capture.js';
 import { createMatchedTraffic } from './traffic_matching.js';
-import { createReadOnlyMcp } from './read_only_mcp.js';
+import { createObservatronMcp } from './mcp.js';
+import { browserActions, createBrowserControl } from './browser_control.js';
+import '../chrome/javascript/sync_redaction.js';
 
 const pairingKeyPattern = /^[\da-f]{64}$/i;
 const chunkSize = 8 * 1024 * 1024;
 const batchSize = 12 * 1024 * 1024;
 const importLifetime = 30 * 60 * 1000;
 const kinds = new Set(['session', 'action', 'page', 'request', 'console', 'review', 'finding', 'note', 'attachment', 'capture-gap']);
-const dashboardFiles = new Map([['/', ['index.html', 'text/html']], ['/dashboard.js', ['dashboard.js', 'text/javascript']],
-    ['/dashboard.css', ['dashboard.css', 'text/css']]]);
+const dashboardFiles = new Map([
+    ['/', ['./dashboard/index.html', 'text/html; charset=utf-8']],
+    ['/dashboard.js', ['./dashboard/dashboard.js', 'text/javascript; charset=utf-8']],
+    ['/dashboard.css', ['./dashboard/dashboard.css', 'text/css; charset=utf-8']],
+    ['/favicon.png', ['../chrome/icons/split-16x16.png', 'image/png']]
+]);
 
 function fail(status, message) {
     throw Object.assign(new Error(message), {status});
@@ -194,9 +200,12 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     }
     const config = stored?.trim() ? JSON.parse(stored.trim()) ?? {} : {};
     if (typeof config !== 'object' || Array.isArray(config)) throw new Error('Pairing configuration must be a JSON object.');
-    if (!uuid.test(config.serverId) || !pairingKeyPattern.test(config.mcpKey ?? '')) {
+    const invalidWriteKey = !pairingKeyPattern.test(config.mcpWriteKey ?? '') ||
+        config.mcpWriteKey === config.mcpKey || config.mcpWriteKey === config.key;
+    if (!uuid.test(config.serverId) || !pairingKeyPattern.test(config.mcpKey ?? '') || invalidWriteKey) {
         if (!uuid.test(config.serverId)) config.serverId = randomUUID();
         if (!pairingKeyPattern.test(config.mcpKey ?? '')) config.mcpKey = randomBytes(32).toString('hex');
+        if (invalidWriteKey) config.mcpWriteKey = randomBytes(32).toString('hex');
         await writeFile(configFile, JSON.stringify(config), {mode: 0o600});
     }
     let pairingKey = typeof config.key === 'string' && pairingKeyPattern.test(config.key) ? config.key : undefined;
@@ -305,7 +314,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         },
         importStaged: importProxyRequests,
         reportError(id, message) {
-            const data = JSON.stringify({title: 'mitmproxy capture gap', detail: message});
+            const data = JSON.stringify({title: 'mitmproxy capture gap', gapType: 'mitmproxy', detail: message});
             try {
                 db.prepare(`INSERT INTO events (session_id, id, sequence, time, kind, search, data)
                     VALUES (?, ?, 1, ?, 'capture-gap', ?, ?)`).run(id, randomUUID(), Date.now(), data, data);
@@ -317,7 +326,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     await Promise.all(db.prepare('SELECT id FROM sessions WHERE deleted = 1').all().map(({id}) =>
         rm(join(files, id), {recursive: true, force: true}).catch(error => console.warn('Could not remove old evidence:', error.message))));
 
-    function ingest(events) {
+    function ingest(events, trackUpload = true) {
         if (!Array.isArray(events) || !events.length || events.length > 100) fail(400, 'Expected a batch of 1 to 100 events.');
         events.forEach(validateEvent);
         if (events.some(event => archiving.has(event.sessionId))) fail(409, 'A session is being archived or imported. Try syncing again shortly.');
@@ -341,11 +350,12 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(session_id, id) DO UPDATE SET sequence=excluded.sequence, time=excluded.time, tab=excluded.tab,
                     url=excluded.url, search=excluded.search, data=excluded.data
-                    WHERE excluded.sequence > events.sequence AND excluded.kind = events.kind`)
+                    WHERE excluded.sequence > events.sequence AND excluded.kind = events.kind
+                    AND coalesce(json_extract(excluded.data, '$.mcpRevision'), 0) >= coalesce(json_extract(events.data, '$.mcpRevision'), 0)`)
                     .run(sessionId, id, sequence, time, kind, tab ?? null, typeof url === 'string' ? url : null, search, search);
             }
             const receivedAt = Date.now();
-            for (const id of received) syncHealth.receive(id, receivedAt);
+            if (trackUpload) for (const id of received) syncHealth.receive(id, receivedAt);
             db.exec('COMMIT');
             return {accepted: events.length, deletedSessions: [...rejected]};
         } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -455,7 +465,30 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         const event = {id: row.id, kind: row.kind, time: row.time, tab: row.tab, data: JSON.parse(row.data)};
         event.title = titleFor(event);
         if (event.kind === 'attachment') event.ready = Boolean(getUpload.get(row.session_id, row.id)?.complete);
+        if (event.kind === 'capture-gap') event.gap = describeCaptureGap(row.session_id, event);
         return event;
+    }
+
+    const nextChromeTraffic = db.prepare(`SELECT time FROM events WHERE session_id=? AND kind='request' AND time>?
+        AND tab=? AND coalesce(json_extract(data,'$.source'), 'chrome')='chrome' ORDER BY time LIMIT 1`);
+    const nextProxyTraffic = db.prepare(`SELECT time FROM events WHERE session_id=? AND kind='request' AND time>?
+        AND json_extract(data,'$.source')='mitmproxy' ORDER BY time LIMIT 1`);
+
+    function describeCaptureGap(sessionId, {title, time, tab, data}) {
+        const chromeTab = data.gapType === 'chrome-tab' || ['Chrome ended capture on this tab', 'Could not record this tab'].includes(title);
+        const proxy = data.gapType === 'mitmproxy' || title === 'mitmproxy capture gap';
+        if (proxy) return {timestampLabel: 'Detected at', nextTrafficAt: nextProxyTraffic.get(sessionId, time)?.time};
+        if (!chromeTab || !tab) return {timestampLabel: title === 'Recording paused' ? 'Paused at' : 'Recorded at'};
+        const gap = {timestampLabel: 'Gap started at'};
+        if (Number.isFinite(data.resumedAt) && data.resumedAt >= time) {
+            return {...gap, resumedAt: data.resumedAt, durationMs: data.resumedAt - time};
+        }
+        const next = nextChromeTraffic.get(sessionId, time, tab)?.time;
+        if (next !== undefined) return {...gap, nextTrafficAt: next, elapsedMs: next - time, sameTab: true};
+        const session = getSession.get(sessionId);
+        const endedAt = session && Date.parse(JSON.parse(session.data).endedAt);
+        if (Number.isFinite(endedAt) && endedAt >= time) return {...gap, sessionEndedAt: endedAt, elapsedMs: endedAt - time};
+        return gap;
     }
 
     function runSavedQuery(sessionId, id, params) {
@@ -573,16 +606,87 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         return {queries: rows.map(row => ({...row, filters: JSON.parse(row.filters)}))};
     }
 
+    const browserControl = createBrowserControl({
+        authenticate: key => Boolean(pairingKey && identical(key, pairingKey)),
+        readNotes(sessionId, after) {
+            const rows = db.prepare(`SELECT rowid, data FROM events WHERE session_id=? AND kind='note'
+                AND json_extract(data, '$.mcpRevision') > 0 AND rowid>? ORDER BY rowid LIMIT 9`).all(sessionId, after);
+            return {notes: rows.slice(0, 8).map(row => JSON.parse(row.data)), next: rows.length > 8 ? rows[7].rowid : null};
+        }
+    });
+
+    function requireWritableMcpSession(sessionId) {
+        readSession(sessionId);
+        if (getRestored.get(sessionId)) fail(409, 'This session was restored as a snapshot.');
+        if (archiving.has(sessionId)) fail(409, 'Wait for the session archive operation to finish.');
+    }
+
+    function createMcpNote({sessionId, text, type, pageUrl, tab, attachmentIds = [], requestId = randomUUID()}) {
+        requireWritableMcpSession(sessionId);
+        const id = 'note-' + requestId;
+        const existing = getEvent.get(sessionId, id);
+        if (existing) {
+            const event = publicEvent(existing);
+            if (event.kind !== 'note' || event.data.origin !== 'mcp') fail(409, 'That note ID is already in use.');
+            return {sessionId, eventId: id, note: event.data};
+        }
+        if (pageUrl && !/^https?:\/\//i.test(pageUrl)) fail(400, 'Enter an HTTP or HTTPS page URL.');
+        const now = Date.now();
+        const note = {id: requestId, sessionId, text, type, origin: 'mcp', mcpRevision: 1, mcpTextRevision: 1,
+            timestamp: new Date(now).toISOString(),
+            status: ['question', 'todo', 'bug'].includes(type) ? 'open' : 'closed', pageUrl: pageUrl ?? null,
+            syncTab: tab, screenshots: [], recordings: [], pages: []};
+        for (const attachmentId of new Set(attachmentIds)) {
+            const item = getEvent.get(sessionId, attachmentId);
+            if (item?.kind !== 'attachment' || !getUpload.get(sessionId, attachmentId)?.complete) {
+                fail(400, 'Choose completed attachments from this session.');
+            }
+            const {filename} = JSON.parse(item.data);
+            if (/\.(png|jpe?g|webp)$/i.test(filename)) note.screenshots.push(filename);
+            else if (/\.webm$/i.test(filename)) note.recordings.push(filename);
+            else if (/\.mhtml?$/i.test(filename)) note.pages.push(filename);
+            else fail(400, 'Choose a screenshot, WebM recording, or saved page.');
+        }
+        const saved = globalThis.observatronSyncRedaction.syncRedactValue(note);
+        ingest([{sessionId, id, time: now, sequence: 1, kind: 'note', tab, data: saved}], false);
+        browserControl.notify(sessionId, saved);
+        return {sessionId, eventId: id, note: saved};
+    }
+
+    function updateMcpNote({sessionId, eventId, text, type, status, closingNote}) {
+        requireWritableMcpSession(sessionId);
+        const row = getEvent.get(sessionId, eventId);
+        if (row?.kind !== 'note') fail(404, 'Note not found in this session.');
+        const note = JSON.parse(row.data);
+        if (text === undefined && type === undefined && status === undefined && closingNote === undefined) {
+            fail(400, 'Provide at least one note field to update.');
+        }
+        const nextType = type ?? note.type;
+        const closable = ['question', 'todo', 'bug'].includes(nextType) || (typeof nextType === 'string' && nextType.endsWith('[]'));
+        if (!closable && (status === 'open' || closingNote)) fail(400, 'This type of note cannot be opened or closed.');
+        const nextStatus = closable ? status ?? (type !== undefined && type !== note.type ? 'open' : note.status) : 'closed';
+        if (closingNote && nextStatus !== 'closed') fail(400, 'A closing note requires closed status.');
+        const revision = (note.mcpRevision ?? 0) + 1;
+        const saved = globalThis.observatronSyncRedaction.syncRedactValue({...note,
+            id: note.id ?? eventId.replace(/^note-/, ''), type: nextType, text: text ?? note.text,
+            status: nextStatus, closingNote: closable && nextStatus === 'closed' ? closingNote ?? note.closingNote : undefined,
+            mcpRevision: revision, mcpTextRevision: text === undefined ? note.mcpTextRevision : revision});
+        const jsonNote = JSON.stringify(saved);
+        db.prepare('UPDATE events SET data=?, search=? WHERE session_id=? AND id=?').run(jsonNote, jsonNote, sessionId, eventId);
+        browserControl.notify(sessionId, saved);
+        return {sessionId, eventId, note: saved};
+    }
+
     const mcpParams = values => new URLSearchParams(Object.entries(values).filter(([, value]) => value !== undefined));
-    const summaryResults = result => ({...result, events: result.events.map(({id, kind, time, tab, title, data}) =>
-        ({id, kind, time, tab, title, url: data.url, pageUrl: data.pageUrl}))});
-    const serveMcp = createReadOnlyMcp({
+    const summaryResults = result => ({...result, events: result.events.map(({id, kind, time, tab, title, data, gap}) =>
+        ({id, kind, time, tab, title, url: data.url, pageUrl: data.pageUrl, gap}))});
+    const {serve: serveMcp, catalog: mcpToolCatalog} = createObservatronMcp({
         sessions({limit, offset}) {
             const rows = db.prepare("SELECT id, data FROM sessions WHERE deleted = 0 ORDER BY json_extract(data, '$.startedAt') DESC, id LIMIT ? OFFSET ?")
                 .all(limit + 1, offset);
             return {sessions: rows.slice(0, limit).map(row => {
-                const {name, state, startedAt, environment} = JSON.parse(row.data);
-                return {id: row.id, name, state, startedAt, environment};
+                const {name, state, startedAt, endedAt, environment} = JSON.parse(row.data);
+                return {id: row.id, name, state, startedAt, endedAt, environment};
             }), nextOffset: rows.length > limit ? offset + limit : null};
         },
         session: ({sessionId}) => describeSession(sessionId),
@@ -630,6 +734,13 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             readSession(sessionId);
             return summaryResults(runSavedQuery(sessionId, queryId, mcpParams(values)));
         }
+    }, {
+        createNote: createMcpNote,
+        updateNote: updateMcpNote,
+        targets: ({sessionId}) => ({targets: browserControl.targets(sessionId), actions: browserActions}),
+        options: browserControl.options,
+        run: browserControl.run,
+        status: browserControl.status
     });
 
     function withSessionFiles(id, action) {
@@ -876,8 +987,8 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 (['/sessions', '/archives', '/search', '/compare'].includes(pagePath) || uuid.test(sessionPage?.[1]) ? dashboardFiles.get('/') : undefined);
             if (method === 'GET' && dashboardFile) {
                 const [file, type] = dashboardFile;
-                const body = await readFile(new URL('./dashboard/' + file, import.meta.url));
-                response.writeHead(200, {'Content-Type': type + '; charset=utf-8'}).end(body);
+                const body = await readFile(new URL(file, import.meta.url));
+                response.writeHead(200, {'Content-Type': type}).end(body);
                 return;
             }
             const localDashboard = origin === localOrigin && (!request.headers['sec-fetch-site'] ||
@@ -892,18 +1003,23 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             }
             const bearer = Boolean(pairingKey && identical(request.headers.authorization, 'Bearer ' + pairingKey));
             const mcpBearer = identical(request.headers.authorization, 'Bearer ' + config.mcpKey);
+            const mcpWriter = identical(request.headers.authorization, 'Bearer ' + config.mcpWriteKey);
             const dashboard = !extensionOrigin && !['cross-site', 'same-site'].includes(request.headers['sec-fetch-site']) &&
                 request.headers.cookie?.split(';').some(value => identical(value.trim(), dashboardCookie));
             if (pathname === '/mcp') {
                 if (origin && !localDashboard) fail(403, 'MCP is available on the local server only.');
-                if (!mcpBearer) {
+                if (!mcpBearer && !mcpWriter) {
                     response.setHeader('WWW-Authenticate', 'Bearer realm="Observatron MCP"');
-                    fail(401, 'Use the read-only MCP key from the local dashboard.');
+                    fail(401, 'Use an MCP key from the local dashboard.');
                 }
-                return await serveMcp(request, response, method === 'POST' ? await readJson(request, 128 * 1024) : undefined);
+                return await serveMcp(request, response, method === 'POST' ? await readJson(request, 128 * 1024) : undefined, mcpWriter);
             }
             if (pathname === '/api/v1/mcp-access' && method === 'POST' && dashboard && localDashboard) {
                 return json(response, {url: localOrigin + '/mcp', key: config.mcpKey});
+            }
+            if (pathname === '/api/v1/mcp-tools' && method === 'GET' && dashboard) return json(response, mcpToolCatalog);
+            if (pathname === '/api/v1/mcp-write-access' && method === 'POST' && dashboard && localDashboard) {
+                return json(response, {url: localOrigin + '/mcp', key: config.mcpWriteKey});
             }
             if (method === 'POST' && pathname === '/api/v1/pairing') {
                 if (!localDashboard) fail(403, 'Open the local dashboard to manage pairing.');
@@ -912,7 +1028,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 if (!pairingKey && generate !== true) fail(409, 'Generate a pairing key first.');
                 return json(response, {key: generate === true ? await generatePairingKey() : pairingKey});
             }
-            const mcpEvidence = mcpBearer && method === 'GET' &&
+            const mcpEvidence = (mcpBearer || mcpWriter) && method === 'GET' &&
                 /^\/api\/v1\/sessions\/[^/]+\/attachments\/[^/]+$/.test(pathname);
             if (!bearer && !dashboard && !mcpEvidence) fail(401, 'Sign in to Observatron Server.');
             if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
@@ -1116,11 +1232,13 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             json(response, {error: error.status ? error.message : 'Observatron Server could not complete the request.'}, error.status || 500);
         }
     });
+    server.on('upgrade', (request, socket, head) => browserControl.upgrade(request, socket, head, host()));
     await new Promise((success, reject) => {
         server.once('error', reject);
         server.listen(port, '127.0.0.1', success);
     });
     return {url: 'http://' + host(), get key() { return pairingKey; }, async close() {
+        browserControl.close();
         await proxyCapture.close();
         return new Promise((success, reject) =>
             server.close(error => { db.close(); if (error) reject(error); else success(); }));

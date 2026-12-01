@@ -1,5 +1,7 @@
 'use strict';
 
+let runPanelMonitorAction;
+
 {
     const traffic = setupMonitor('traffic', 'traffic-matches', 'clear-traffic-matches', 'match', 'matches', renderTrafficMatch);
     const networkErrors = setupMonitor('network-errors', 'network-errors-results', 'clear-network-errors-results',
@@ -145,7 +147,7 @@
         updateViews();
     }
 
-    async function captureAction(view, action) {
+    async function captureAction(view, action, overrides = {}, reportError = false) {
         const {kind} = view;
         const operation = {action};
         const target = tabId;
@@ -156,10 +158,13 @@
         updateViews();
         try {
             const next = await changeCapture({method: 'observatronCapture', tabId: target, kind, action,
-                ...(action === 'start' ? monitorSettings(view) : {})});
+                ...(action === 'start' ? {...monitorSettings(view), ...overrides} : {})});
             if (next && view.operation === operation && target === tabId && reportUpdate === update) applyReport(next, false);
+            const state = next?.[kind];
+            return state ? {monitor: kind, running: state.running, total: state.total} : {monitor: kind};
         } catch (error) {
             if (view.operation === operation) view.error = error.message;
+            if (reportError) throw error;
         } finally {
             if (view.operation === operation) {
                 view.operation = undefined;
@@ -167,6 +172,15 @@
             }
         }
     }
+
+    runPanelMonitorAction = async (tab, kind, action, trafficRules) => {
+        const view = views.find(item => item.kind === kind);
+        if (!view) throw new Error('Choose the Traffic, Network Errors, or Console monitor.');
+        if (loading || tabId !== tab.id) throw new Error('Wait for the monitor to load for the authorized page.');
+        if (view.operation) throw new Error('This monitor is already updating.');
+        if (action !== 'clear' && automaticOptions[kind]) throw new Error('This monitor is managed by Options.');
+        return captureAction(view, action, kind === 'traffic' && typeof trafficRules === 'string' ? {text: trafficRules} : {}, true);
+    };
 
     async function changeCapture(request) {
         const {tabId: target, kind, action} = request;

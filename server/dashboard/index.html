@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Observatron Server</title>
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon.png">
     <link rel="stylesheet" href="/dashboard.css">
     <script type="module" src="/dashboard.js"></script>
 </head>
@@ -20,7 +21,7 @@
         <div class="header-actions">
             <button id="refresh" type="button">Refresh</button>
             <button id="pairing" data-pairing type="button" disabled>Extension pairing</button>
-            <button id="mcp-access" type="button">Read-only MCP</button>
+            <button id="mcp-access" type="button">MCP access</button>
         </div>
     </header>
     <main>
@@ -43,20 +44,37 @@
         </dialog>
         <dialog id="mcp-dialog" aria-labelledby="mcp-title">
             <form method="dialog" class="dialog-heading">
-                <h2 id="mcp-title">Read-only MCP</h2>
+                <h2 id="mcp-title">MCP access</h2>
                 <button type="submit" aria-label="Close MCP settings">×</button>
             </form>
-            <p>Connect an MCP client with Streamable HTTP. Send the read-only key as an <code>Authorization: Bearer</code> header.</p>
+            <p>Connect with Streamable HTTP and send the selected key in the <code>Authorization: Bearer</code> header.</p>
             <p><code id="mcp-address"></code></p>
+            <label for="mcp-key-type">Access</label>
+            <select id="mcp-key-type">
+                <option value="read">Read-only</option>
+                <option value="write">Read and write</option>
+            </select>
+            <p id="mcp-write-info" hidden>Write access can save notes in your synced sessions. In Observatron, use Options → Local Server → Enable MCP controls to allow browser actions on the active monitored tab.</p>
             <button id="mcp-show-key" type="button">Show read-only key</button>
             <div id="mcp-key-result" hidden>
-                <label for="mcp-key">Read-only key</label>
+                <label id="mcp-key-label" for="mcp-key">Read-only key</label>
                 <div class="key-row">
                     <input id="mcp-key" type="text" readonly autocomplete="off" spellcheck="false">
                     <button id="mcp-copy-key" type="button">Copy key</button>
                 </div>
             </div>
             <p id="mcp-status" role="status"></p>
+            <p id="mcp-tools-status" role="status" hidden></p>
+            <div id="mcp-tools" hidden>
+                <section aria-labelledby="mcp-read-tools-title">
+                    <h3 id="mcp-read-tools-title">Read-only tools</h3>
+                    <ul id="mcp-read-tools"></ul>
+                </section>
+                <section aria-labelledby="mcp-write-tools-title">
+                    <h3 id="mcp-write-tools-title">Additional tools with Read and write</h3>
+                    <ul id="mcp-write-tools"></ul>
+                </section>
+            </div>
         </dialog>
         <p id="error" role="status" hidden></p>
         <section id="search-page" class="archive" aria-labelledby="search-title" hidden>

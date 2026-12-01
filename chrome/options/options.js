@@ -27,9 +27,12 @@ function buildOptionsUI(containerId) {
             <input id="local-server-key" type="password" autocomplete="off" required>
             <div class="control-row">
                 <button type="submit">Pair server</button>
+                <label for="local-server-mcp-controls"><input id="local-server-mcp-controls" type="checkbox" checked> Enable MCP controls</label>
                 <button type="button" data-open-dashboard>Open Sync Dashboard</button>
             </div>
         </form>
+        <p data-pair-status role="status">Checking server pairing…</p>
+        <p data-mcp-control-status hidden></p>
         <p data-pair-error role="alert" hidden></p>
         <fieldset class="session-sync-controls" data-session-sync-controls>
             <legend>Session syncing</legend>
@@ -38,10 +41,12 @@ function buildOptionsUI(containerId) {
             <label data-sync-event-files hidden><input type="checkbox"> Also save event files</label>
             <div class="control-row">
                 <button type="button" data-sync-control="start" disabled>Start session syncing</button>
+                <button type="button" data-new-sync-session hidden>New synced session</button>
                 <button type="button" data-sync-control="pause" title="Pause automatic capture. Saved notes and pending uploads can still sync." disabled>Pause session syncing</button>
                 <button type="button" data-sync-control="finish" disabled>Finish session syncing</button>
-                <button type="button" data-sync-control="retry" disabled>Retry sync</button>
+                <button type="button" data-sync-control="retry" title="Check the server connection and retry pending uploads" disabled>Retry sync</button>
             </div>
+            <p data-sync-feedback role="status" hidden></p>
             <p data-sync-error role="alert" hidden></p>
         </fieldset>
         <form data-proxy-settings>
@@ -646,10 +651,9 @@ async function saveOptions(edits = editedOptions()) {
     container.inert = true;
     try {
         if (Object.keys(edits).length) {
-            const {observatron} = await chrome.storage.local.get('observatron');
-            const next = {...getDefaultOptions(), ...migratePageReviewOptions(observatron), ...edits};
-            await chrome.storage.local.set({observatron: next});
-            showStoredOptions(next, true);
+            const result = await chrome.runtime.sendMessage({method: 'saveObservatronOptions', edits});
+            if (!result?.success) throw new Error(result?.error || 'Observatron did not confirm the option changes.');
+            showStoredOptions(result.options, true);
         }
         status.textContent = 'Options saved.';
         optionsStatusTimer = setTimeout(() => { status.textContent = ''; }, 750);

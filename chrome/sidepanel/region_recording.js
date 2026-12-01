@@ -1,5 +1,7 @@
 'use strict';
 
+let mcpVideoControls;
+
 {
     const startButton = document.getElementById('start-region-recording');
     const startControls = document.getElementById('start-recording-actions');
@@ -70,6 +72,7 @@
         } else {
             showStatus(reason + label + ' recording saved as WebM.');
         }
+        return filename;
     }
 
     function stopForTab(tabId) {
@@ -112,7 +115,8 @@
         if (recording) releaseSources(recording);
     });
 
-    async function begin(run, {id, documentId, rect, viewport}) {
+    async function begin(run, {id, documentId, rect, viewport}, signal) {
+        signal?.throwIfAborted();
         const {tab, video} = run;
         const element = run.source === 'element';
         run.rect = rect;
@@ -146,6 +150,7 @@
                 resolve();
             }, 500);
         });
+        signal?.throwIfAborted();
         if (run.sourceChanged) throw new Error(`The page or viewport changed. Select the ${run.source} again.`);
         const pixels = regionVideoBounds(rect, viewport, video.videoWidth, video.videoHeight);
         if (!pixels) throw new Error(`Chrome did not provide a video frame for the selected ${run.source}.`);
@@ -198,7 +203,8 @@
         }).catch(() => {});
     }
 
-    async function start(expectedTab, saveWithNote, readElement) {
+    async function start(expectedTab, saveWithNote, readElement, signal) {
+        signal?.throwIfAborted();
         if (recording) throw new Error('Save the current recording before starting another.');
         if (selectingRegion) throw new Error('Finish or cancel the current region selection first.');
         const tab = await requirePanelTab();
@@ -242,6 +248,7 @@
                 run.playbackError = error.message;
                 return false;
             });
+            signal?.throwIfAborted();
             if (run.sourceChanged) throw new Error('The tab changed before recording could start.');
             if (readElement) {
                 const element = await readElement(tab);
@@ -251,9 +258,10 @@
                 await chrome.scripting.executeScript({target, files: ['javascript/region_selection.js']});
                 const [{result} = {}] = await chrome.scripting.executeScript({target, args: [id, tab.url],
                     func: (selectionId, url) => globalThis.observatronRegionTools.elementSelection(selectionId, url)});
+                signal?.throwIfAborted();
                 if (!result || run.sourceChanged) throw new Error('The element is no longer visible on the target page.');
-                await begin(run, {...result, id, documentId});
-            } else await selectPageRegion(tab, selection => begin(run, selection));
+                await begin(run, {...result, id, documentId}, signal);
+            } else await selectPageRegion(tab, selection => begin(run, selection, signal), signal);
         } finally {
             if (run.phase === 'selecting') {
                 releaseSources(run);
@@ -289,6 +297,28 @@
     activeButton.addEventListener('click', () => { void requestStart(undefined, activeElementForPanel, activeButton); });
     selectedButton.addEventListener('click', () => { void requestStart(undefined, selectedElementForPanel, selectedButton); });
     stopButton.addEventListener('click', () => { if (recording) void finish(recording); });
+
+    mcpVideoControls = {
+        async start(tab, saveWithNote, readElement, signal) {
+            if (preparing) throw new Error('A recording is already being prepared.');
+            try {
+                await start(tab, saveWithNote, readElement, signal);
+                if (recording?.phase !== 'recording') throw new Error('Recording selection was cancelled.');
+                return {state: 'recording', source: recording.source};
+            } catch (error) {
+                warningForAction(startButton).showWarning(error.message);
+                throw error;
+            }
+        },
+        async stop(tab) {
+            if (recording?.tab.id !== tab.id || !['recording', 'readyToSave'].includes(recording.phase)) {
+                throw new Error('There is no recording to stop or save on this page.');
+            }
+            const filename = await finish(recording);
+            if (!filename) throw new Error(status.textContent || 'Could not save the recording.');
+            return {filename};
+        }
+    };
 
     if (panelInspectedTabId === undefined) {
         let lastRequest;

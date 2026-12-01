@@ -12,6 +12,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { WebSocket } from 'ws';
 import { startObservatronServer } from '../server.js';
 import { verifySessionArchive, writeSessionArchive } from '../session_archive.js';
 
@@ -110,8 +111,15 @@ test('serves synced captures over authenticated read-only MCP', async t => {
     const queryId = (await saved.json()).id;
     await client.connect(new StreamableHTTPClientTransport(endpoint, {requestInit: {headers: mcp}}));
     const {tools} = await client.listTools();
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 10);
     assert.ok(tools.every(tool => tool.annotations.readOnlyHint));
+    const catalogUrl = server.url + '/api/v1/mcp-tools';
+    assert.equal((await fetch(catalogUrl)).status, 401);
+    const catalog = await fetch(catalogUrl, {headers: dashboard});
+    assert.equal(catalog.status, 200);
+    assert.deepEqual((await catalog.json()).read, tools.map(({name, description}) => ({name, description})));
+    const options = await client.callTool({name: 'get_options', arguments: {}});
+    assert.deepEqual(JSON.parse(options.content[0].text).browsers, []);
     async function call(name, args = {}) {
         const result = await client.callTool({name, arguments: args});
         assert.notEqual(result.isError, true, result.content[0].text);
@@ -132,6 +140,149 @@ test('serves synced captures over authenticated read-only MCP', async t => {
     const lastBody = (await call('get_event', {sessionId, eventId, includeBodies: true, bodyOffset: firstBody.nextOffset})).data.responseBody;
     assert.equal(lastBody.text, 'End of response');
     assert.equal(lastBody.nextOffset, null);
+});
+
+test('writes notes directly and relays actions only to a paired browser with controls enabled', async t => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'observatron-mcp-write-test-'));
+    const server = await startObservatronServer({port: 0, dataDir});
+    const client = new Client({name: 'observatron-write-test', version: '1'});
+    const socketUrl = server.url.replace(/^http:/, 'ws:') + '/api/v1/browser-channel';
+    const extensionOrigin = 'chrome-extension://' + 'a'.repeat(32);
+    t.after(async () => {
+        await client.close();
+        await server.close();
+        await rm(dataDir, {recursive: true, force: true});
+    });
+    const post = (route, headers, data) => fetch(server.url + '/api/v1/' + route, {method: 'POST',
+        headers: {...headers, 'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+    const origin = {Origin: server.url};
+    const login = await post('dashboard', origin);
+    const dashboard = {...origin, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    assert.equal((await post('mcp-write-access', origin)).status, 401);
+    const access = await post('mcp-write-access', dashboard);
+    const {url, key} = await access.json();
+    const paired = await post('pairing', dashboard, {generate: true});
+    const {key: pairingKey} = await paired.json();
+    const sendEvents = events => post('events', {Authorization: 'Bearer ' + pairingKey}, {events});
+    const sessionId = randomUUID();
+    const session = {sessionId, id: sessionId, time: Date.now(), sequence: 1, kind: 'session',
+        data: {name: 'Test', state: 'recording'}};
+    assert.equal((await sendEvents([session])).status, 200);
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), {requestInit: {headers: {Authorization: 'Bearer ' + key}}}));
+    const call = (name, args) => client.callTool({name, arguments: args});
+    async function read(name, args) {
+        const result = await call(name, args);
+        assert.notEqual(result.isError, true, result.content[0]?.text);
+        return JSON.parse(result.content[0].text);
+    }
+    const {tools} = await client.listTools();
+    assert.equal(tools.find(tool => tool.name === 'create_note').annotations.readOnlyHint, false);
+    const {read: readTools, write: extraTools} = await (await fetch(server.url + '/api/v1/mcp-tools', {headers: dashboard})).json();
+    assert.deepEqual([...readTools, ...extraTools], tools.map(({name, description}) => ({name, description})));
+    assert.equal((await post('events', {Authorization: 'Bearer ' + key}, {events: [session]})).status, 401);
+    const targetId = randomUUID();
+    const action = {targetId, action: 'start_region_recording'};
+    assert.equal((await call('run_browser_action', action)).isError, true);
+    const requestId = randomUUID();
+    const input = {sessionId, text: 'Fix the checkout button', type: 'bug', requestId};
+    const created = await read('create_note', input);
+    assert.equal(created.note.status, 'open');
+    assert.equal(created.eventId, (await read('create_note', input)).eventId);
+    assert.equal((await read('get_session', {sessionId})).totals.note, 1);
+    const badSocket = new WebSocket(socketUrl, {origin: extensionOrigin});
+    await once(badSocket, 'open');
+    badSocket.send(JSON.stringify({type: 'hello', key}));
+    assert.equal((await once(badSocket, 'close'))[0], 1008);
+    const socket = new WebSocket(socketUrl, {origin: extensionOrigin});
+    await once(socket, 'open');
+    async function send(message) {
+        const pending = once(socket, 'message');
+        socket.send(JSON.stringify(message));
+        return JSON.parse((await pending)[0].toString());
+    }
+    assert.equal((await send({type: 'hello', key: pairingKey})).type, 'ready');
+    const browserId = randomUUID();
+    const browserOptions = {browserId, options: {sidepanelTheme: 'system'}};
+    socket.send(JSON.stringify({type: 'options', ...browserOptions}));
+    await send({type: 'ping'});
+    assert.deepEqual((await read('get_options', {browserId})).browsers, [browserOptions]);
+    const notes = await send({type: 'notes', sessionId, after: 0});
+    assert.deepEqual(notes.notes, [created.note]);
+    const notice = once(socket, 'message');
+    const closed = await read('update_note', {sessionId, eventId: created.eventId, status: 'closed', closingNote: 'Fixed in staging'});
+    assert.deepEqual(JSON.parse((await notice)[0].toString()), {type: 'note', sessionId, note: closed.note});
+    assert.equal(closed.note.mcpRevision, 2);
+    assert.equal((await sendEvents([{sessionId, id: created.eventId, time: Date.now(), sequence: 10, kind: 'note',
+        data: created.note}])).status, 200);
+    assert.equal((await read('get_event', {sessionId, eventId: created.eventId})).data.status, 'closed');
+    assert.equal((await read('list_browser_controls', {sessionId})).targets.length, 0);
+    const target = {id: targetId, sessionId, tab: 'Tab 1 · tester', url: 'https://example.test/checkout'};
+    socket.send(JSON.stringify({type: 'controls', target}));
+    await send({type: 'ping'});
+    const enabled = (await read('list_browser_controls', {sessionId})).targets;
+    assert.deepEqual(enabled.map(({actions, ...entry}) => entry), [{...target, browserId}]);
+    assert.ok(enabled[0].actions.includes('start_region_recording'));
+    const command = once(socket, 'message');
+    const receipt = await read('run_browser_action', action);
+    assert.equal(receipt.state, 'pending');
+    assert.equal(JSON.parse((await command)[0].toString()).action, 'start_region_recording');
+    assert.equal((await call('run_browser_action', action)).isError, true);
+    socket.send(JSON.stringify({type: 'result', id: receipt.id, result: {state: 'recording'}}));
+    await send({type: 'ping'});
+    assert.equal((await read('get_browser_command', {commandId: receipt.id})).result.state, 'recording');
+    const settingsCommand = once(socket, 'message');
+    const update = await read('update_options', {targetId, options: {sidepanelTheme: 'dark'}});
+    assert.deepEqual(JSON.parse((await settingsCommand)[0].toString()).args, {options: {sidepanelTheme: 'dark'}});
+    socket.send(JSON.stringify({type: 'options', browserId, options: {sidepanelTheme: 'dark'}}));
+    socket.send(JSON.stringify({type: 'result', id: update.id, result: {updated: ['sidepanelTheme']}}));
+    await send({type: 'ping'});
+    assert.equal((await read('get_options', {browserId})).browsers[0].options.sidepanelTheme, 'dark');
+    socket.send(JSON.stringify({type: 'controls'}));
+    await send({type: 'ping'});
+    assert.equal((await call('run_browser_action', action)).isError, true);
+    assert.equal((await call('update_options', {targetId, options: {sidepanelTheme: 'light'}})).isError, true);
+    const availablePage = {id: randomUUID(), tab: target.tab, url: target.url};
+    socket.send(JSON.stringify({type: 'controls', target: availablePage}));
+    await send({type: 'ping'});
+    assert.deepEqual((await read('list_browser_controls', {})).targets, [
+        {...availablePage, browserId, actions: ['start_session']}
+    ]);
+    assert.equal((await call('run_browser_action', {targetId: availablePage.id, action: 'take_screenshot'})).isError, true);
+    const startCommand = once(socket, 'message');
+    const start = await read('run_browser_action', {targetId: availablePage.id, action: 'start_session', session: {label: 'e-primer'}});
+    assert.equal(start.state, 'pending');
+    assert.equal(JSON.parse((await startCommand)[0].toString()).args.session.label, 'e-primer');
+    socket.close();
+});
+
+test('distinguishes capture recovery, subsequent traffic and the recorded session finish', async t => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'observatron-gaps-test-'));
+    const server = await startObservatronServer({port: 0, dataDir});
+    t.after(async () => { await server.close(); await rm(dataDir, {recursive: true, force: true}); });
+    const base = server.url + '/api/v1/';
+    const sessionId = randomUUID();
+    const login = await fetch(base + 'dashboard', {method: 'POST', headers: {Origin: server.url}});
+    const dashboard = {Origin: server.url, Cookie: login.headers.get('set-cookie').split(';')[0]};
+    const pairing = await fetch(base + 'pairing', {method: 'POST', headers: dashboard, body: JSON.stringify({generate: true})});
+    const {key} = await pairing.json();
+    const start = Date.parse('2026-12-01T12:46:42Z');
+    const event = (id, sequence, after, kind, data, tab) => ({sessionId, id, sequence, time: start + after, kind, data, tab});
+    const response = await fetch(base + 'events', {method: 'POST', headers: {Authorization: 'Bearer ' + key},
+        body: JSON.stringify({events: [
+            event(sessionId, 1, 450000, 'session', {name: 'Gap timing', state: 'finished',
+                startedAt: new Date(start).toISOString(), endedAt: new Date(start + 450000).toISOString()}),
+            event('chrome-ended', 2, 3000, 'capture-gap', {title: 'Chrome ended capture on this tab'}, 'first-tab'),
+            event('chrome-resumed', 3, 3500, 'capture-gap', {gapType: 'chrome-tab', resumedAt: start + 8500}, 'second-tab'),
+            event('proxy-tls', 4, 46000, 'capture-gap', {title: 'mitmproxy capture gap'}),
+            event('proxy-request', 5, 46031, 'request', {source: 'mitmproxy', status: 200}, 'first-tab')
+        ]})});
+    assert.equal(response.status, 200);
+    const list = await fetch(base + 'sessions/' + sessionId + '/timeline?kind=capture-gap', {headers: dashboard});
+    const {events} = await list.json();
+    const gap = id => events.find(event => event.id === id).gap;
+    assert.deepEqual(gap('chrome-ended'), {timestampLabel: 'Gap started at', sessionEndedAt: start + 450000, elapsedMs: 447000});
+    assert.deepEqual(gap('chrome-resumed'), {timestampLabel: 'Gap started at', resumedAt: start + 8500, durationMs: 5000});
+    assert.deepEqual(gap('proxy-tls'), {timestampLabel: 'Detected at', nextTrafficAt: start + 46031});
 });
 
 test('matches unique traffic pairs before applying tab, source, search, time and pagination filters', async t => {

@@ -1,5 +1,7 @@
 'use strict';
 
+let runPagePerformanceReview;
+
 {
     const panel = document.getElementById('performance-review');
     const measure = document.getElementById('measure-page-performance');
@@ -124,26 +126,30 @@
         renderResources();
     }
 
-    measure.addEventListener('click', async () => {
+    runPagePerformanceReview = async (authorizedTab, documentId) => {
+        if (measuring) throw new Error('A performance review is already running.');
         measure.disabled = true;
         measuring = true;
         monitorTabs.setRunning(panel.id, true);
         render();
         try {
-            const tab = await requireObservedPanelTarget();
-            const next = await chrome.tabs.sendMessage(tab.id, {method: 'measurePagePerformance'}, {frameId: 0});
+            const tab = authorizedTab ?? await requireObservedPanelTarget();
+            const next = await chrome.tabs.sendMessage(tab.id, {method: 'measurePagePerformance'}, documentId ? {documentId} : {frameId: 0});
             if (next?.error) throw new Error(next.error);
             if (next?.url !== tab.url) throw new Error('The target page changed. Run the check again.');
             await reports.save(tab, next);
+            return {metrics: next.metrics, navigation: next.navigation, resourceCount: next.resourceCount};
         } catch (error) {
             status.textContent = `Could not measure the page. ${error.message} Reload the page if the extension was recently updated.`;
+            if (authorizedTab) throw error;
         } finally {
             measuring = false;
             measure.disabled = false;
             monitorTabs.setRunning(panel.id, false);
             if (status.textContent === 'Reading page performance…') render();
         }
-    });
+    };
+    measure.addEventListener('click', () => { void runPagePerformanceReview(); });
     resourceList.addEventListener('toggle', renderResources);
     order.addEventListener('change', renderResources);
     chrome.storage.onChanged.addListener((changes, area) => {

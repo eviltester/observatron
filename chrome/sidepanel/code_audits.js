@@ -66,6 +66,8 @@ async function scanBrowserCompatibility(tab) {
     return {findings: unique.slice(0, 200), total: unique.length, checked, skipped: skipped + unparsed, targets, documentId};
 }
 
+const runPanelCodeAudits = new Map();
+
 for (const panel of document.querySelectorAll('[data-code-audit]')) {
     const kind = panel.dataset.codeAudit;
     const html = kind === 'html-validation';
@@ -141,14 +143,15 @@ for (const panel of document.querySelectorAll('[data-code-audit]')) {
         return row;
     }
 
-    scan.addEventListener('click', async () => {
+    const runAudit = async authorizedTab => {
+        if (running) throw new Error('This review is already running.');
         running = true;
         scan.disabled = true;
         render();
         status.textContent = html ? 'Validating rendered HTML…' : 'Checking scripts against browser targets…';
         monitorTabs.setRunning(panel.id, true);
         try {
-            const tab = await requireObservedPanelTarget();
+            const tab = authorizedTab ?? await requireObservedPanelTarget();
             const result = await (html ? scanHtmlValidation(tab) : scanBrowserCompatibility(tab));
             const observedAt = new Date().toISOString();
             const viewport = await readNoteViewport(tab.id, tab.url);
@@ -157,15 +160,19 @@ for (const panel of document.querySelectorAll('[data-code-audit]')) {
                 throw new Error('The target page changed. Run the check again.');
             }
             await reports.save(tab, {...result, ...viewport, url: tab.url, observedAt});
+            return {findings: result.total, checked: result.checked, skipped: result.skipped};
         } catch (error) {
             status.textContent = `Could not complete the review. ${error.message}`;
+            if (authorizedTab) throw error;
         } finally {
             running = false;
             scan.disabled = false;
             clear.disabled = !current;
             monitorTabs.setRunning(panel.id, false);
         }
-    });
+    };
+    scan.addEventListener('click', () => { void runAudit(); });
+    runPanelCodeAudits.set(kind, runAudit);
 
     clear.addEventListener('click', async () => {
         scan.focus();
