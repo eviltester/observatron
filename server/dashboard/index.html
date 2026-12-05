@@ -153,6 +153,7 @@
                     <div><h2 id="session-title"></h2><p id="session-meta"></p></div>
                     <div class="header-actions">
                         <a id="compare-from-session" href="/compare">Compare session</a>
+                        <button id="stop-session" type="button" hidden>Stop Session</button>
                         <button id="archive" type="button" hidden>Archive session</button>
                         <button class="danger" id="delete" type="button" hidden>Delete session</button>
                     </div>
@@ -273,7 +274,7 @@
                         <ul id="events"></ul>
                         <button id="more" type="button" hidden>Load older events</button>
                     </div>
-                    <article id="event-detail" class="event-detail" aria-label="Event details" hidden></article>
+                    <article id="event-detail" class="event-detail" aria-label="Event details" tabindex="0" hidden></article>
                 </div>
             </section>
             <section id="initial" class="initial" hidden>

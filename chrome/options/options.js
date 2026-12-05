@@ -216,6 +216,8 @@ function buildOptionsUI(containerId) {
         <p id="actions-history-help">Leave blank to use the available session storage. Set a lower limit or enter 0 to turn off and clear the history.</p>
         <p id="actions-history-capacity"></p>
         <p id="extension-session-usage"></p>
+        <label><input type="checkbox" id="capture-action-input-values"> Include final input values in Actions History and synced sessions</label>
+        <p>Use this with test data. Observatron omits passwords, file inputs, and fields it recognizes as credentials.</p>
     `);
     showActionsHistoryCapacity(container);
 
@@ -563,6 +565,7 @@ function readOptionsForm() {
     newOptions.setOnInputChanges(document.getElementById('oninputchanges').checked);
     newOptions.setOnClickEvents(document.getElementById('onclickevents').checked);
     const historyLimit = document.getElementById('actions-history-limit');
+    newOptions.captureActionInputValues = document.getElementById('capture-action-input-values').checked;
     newOptions.actionsHistoryLimit = historyLimit.validity.badInput || !historyLimit.validity.valid ||
         (historyLimit.value !== '' && actionsHistoryLimit(historyLimit.valueAsNumber) === null)
         ? undefined : actionsHistoryLimit(historyLimit.valueAsNumber);
@@ -725,6 +728,7 @@ function displayObservatronOptionsOnGUI(options){
     document.getElementById('oninputchanges').checked = options.onInputChanges;
     document.getElementById('onclickevents').checked = options.onClickEvents;
     document.getElementById('actions-history-limit').value = actionsHistoryLimit(options.actionsHistoryLimit) ?? '';
+    document.getElementById('capture-action-input-values').checked = options.captureActionInputValues === true;
     document.getElementById('filepath').value = options.filepath;
     document.getElementById('fileprefix').value = options.fileprefix;
     document.getElementById('sessionname').value = options.sessionName;

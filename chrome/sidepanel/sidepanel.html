@@ -20,6 +20,7 @@
         <button id="tools-tab" type="button" role="tab" aria-selected="false" aria-controls="tools-panel" tabindex="-1">Tools</button>
         <button id="monitors-tab" type="button" role="tab" aria-selected="false" aria-controls="monitors-panel" tabindex="-1">Monitors<span class="monitor-badge" hidden></span><span class="review-spinner" role="img" aria-label="Review in progress" hidden></span></button>
         <button id="report-tab" type="button" role="tab" aria-selected="false" aria-controls="report-panel" tabindex="-1">Report</button>
+        <button id="ai-prompts-tab" type="button" role="tab" aria-selected="false" aria-controls="ai-prompts-panel" tabindex="-1">AI Prompts</button>
         <button id="options-tab" type="button" role="tab" aria-selected="false" aria-controls="options-container" tabindex="-1">Options</button>
     </div>
 
@@ -54,6 +55,7 @@
                 <strong id="session-state" role="status"></strong>
                 <button id="editSessionName" type="button">Edit</button>
                 <button id="newSession" type="button">New Session</button>
+                <button id="endSession" type="button" disabled>End Session</button>
                 <button id="open-session-sync-dashboard" type="button">Open Sync Dashboard</button>
             </div>
             <p class="session-folder">Folder <code id="sessionPath"></code></p>
@@ -675,6 +677,33 @@
         </div>
         <div id="report-preview"></div>
     </div>
+    <div id="ai-prompts-panel" role="tabpanel" aria-labelledby="ai-prompts-tab" tabindex="0" hidden>
+        <p class="ai-prompt-help">Copy a prompt into an AI client connected to Observatron MCP. Page URLs include query strings and fragments. The session charter comes from Notes. Edits here apply to the next prompt you copy.</p>
+        <p id="ai-prompts-status" role="status"></p>
+        <button id="retry-ai-prompts" type="button" hidden>Retry loading prompts</button>
+        <ul id="ai-prompt-list" aria-label="AI prompt library"></ul>
+        <template id="ai-prompt-template">
+            <li class="ai-prompt">
+                <div class="ai-prompt-header">
+                    <h2 class="ai-prompt-title"></h2>
+                    <button class="ai-prompt-copy" type="button">Copy prompt</button>
+                </div>
+                <p class="ai-prompt-summary"></p>
+                <p class="ai-prompt-overrides" hidden>Overrides ready for the next copy.</p>
+                <p class="ai-prompt-status" role="status"></p>
+                <details>
+                    <summary>View prompt and fields</summary>
+                    <p class="ai-prompt-source" hidden><a target="_blank" rel="noopener noreferrer"></a></p>
+                    <fieldset class="ai-prompt-fields">
+                        <legend>Values for the next copy</legend>
+                        <div class="ai-prompt-inputs"></div>
+                        <button class="ai-prompt-reset" type="button" disabled>Reset fields</button>
+                    </fieldset>
+                    <pre class="ai-prompt-preview" aria-label="Markdown template"></pre>
+                </details>
+            </li>
+        </template>
+    </div>
     <div id="options-container" role="tabpanel" aria-labelledby="options-tab" tabindex="0" data-save-on-leave hidden></div>
     <dialog id="monitor-note-dialog" aria-labelledby="note-editor-heading"></dialog>
 
@@ -688,6 +717,7 @@
        <script src="region_screenshot.js"></script>
        <script src="recent_activity.js"></script>
        <script src="../options/sync_ui.js"></script>
+       <script src="ai_prompts.js"></script>
        <script src="sidepanel.js"></script>
        <script src="actions_history.js"></script>
        <script src="session_report.js"></script>

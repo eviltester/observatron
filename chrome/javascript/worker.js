@@ -257,13 +257,15 @@ async function saveSession({method, label, charter, sessionId, applicationEnviro
   if (typeof applicationEnvironment === 'string') application.applicationEnvironment = applicationEnvironment.trim().slice(0, 120);
   if (typeof applicationBuild === 'string') application.applicationBuild = applicationBuild.trim().slice(0, 120);
   let next;
+  const previous = activeObservatronSession(sessions);
   if (method === 'startSession') {
     const now = new Date();
     const startDate = localSessionDate(now);
     const name = nextSessionName(typeof label === 'string' ? label : '', now, sessions, options.sessionName);
     const environment = {...await readSessionEnvironment(), ...application};
     const serverSync = await globalThis.observatronSync?.newTarget(syncSession, captureBodies, saveEventFiles);
-    next = [...sessions, {id: `${startDate}/${name}`, name, startDate, startedAt: now.toISOString(), charter, environment,
+    const history = previous ? [...sessions.slice(0, -1), {...previous, endedAt: now.toISOString()}] : sessions;
+    next = [...history, {id: `${startDate}/${name}`, name, startDate, startedAt: now.toISOString(), charter, environment,
       ...(serverSync ? {serverSync} : {})}];
   } else {
     if (!sessions.some(session => session.id === sessionId)) throw new Error('This session could not be found.');
@@ -271,15 +273,26 @@ async function saveSession({method, label, charter, sessionId, applicationEnviro
       ? {...session, charter, environment: {...session.environment, ...application}} : session);
   }
   await chrome.storage.local.set({observatron_sessions: next});
-  const previous = sessions.at(-1);
   sessions = next;
-  if (method === 'startSession') await globalThis.observatronSync?.changeSession(previous, next.at(-1));
+  if (method === 'startSession') await globalThis.observatronSync?.changeSession(previous && next.at(-2), next.at(-1));
   else await globalThis.observatronSync?.sessionEdit(next.find(session => session.id === sessionId));
   return next;
 }
 
-async function enableCurrentSessionSync({sessionId, captureBodies, saveEventFiles}) {
+async function endObservatronSession(sessionId, endedAt = new Date().toISOString()) {
   const current = sessions.at(-1);
+  if (!current || current.id !== sessionId) throw new Error('The active session changed. Select the session again.');
+  if (current.endedAt) return sessions;
+  await globalThis.observatronSync?.endSession(current, endedAt);
+  const next = [...sessions.slice(0, -1), {...current, endedAt}];
+  await chrome.storage.local.set({observatron_sessions: next});
+  sessions = next;
+  if (typeof publishSyncStatus === 'function') publishSyncStatus();
+  return sessions;
+}
+
+async function enableCurrentSessionSync({sessionId, captureBodies, saveEventFiles}) {
+  const current = activeObservatronSession(sessions);
   if (!current || current.id !== sessionId) throw new Error('The current session changed. Select the session again.');
   if (current.serverSync) return sessions;
   const sync = globalThis.observatronSync;
@@ -301,7 +314,7 @@ function sessionSavesEventFiles(session) {
 }
 
 async function setSessionEventFiles({sessionId, saveEventFiles}) {
-  const current = sessions.at(-1);
+  const current = activeObservatronSession(sessions);
   if (!current?.serverSync || current.id !== sessionId || typeof saveEventFiles !== 'boolean') {
     throw new Error('Select the active synced session before changing its event-file setting.');
   }
@@ -467,9 +480,10 @@ function requestMethodHandler(request, sender, sendResponse){
     return true;
   }
 
-  if (['startSession', 'editSessionCharter'].includes(request.method)) {
+  if (['startSession', 'editSessionCharter', 'endSession'].includes(request.method)) {
     if (sender.url !== chrome.runtime.getURL('sidepanel/sidepanel.html')) return false;
-    const write = sessionWrite.then(() => saveSession(request));
+    const write = sessionWrite.then(() => request.method === 'endSession'
+      ? endObservatronSession(request.sessionId) : saveSession(request));
     sessionWrite = write.catch(() => {});
     write.then(sessions => sendResponse({success: true, sessions}), error => sendResponse({error: error.message}));
     return true;
@@ -1538,7 +1552,7 @@ async function captureSelectedElement(tabId, pageUrl, element) {
 
 function currentOutput() {
   const {filepath, fileprefix, folderStructure, sessionName} = options;
-  return {filepath, fileprefix, folderStructure, sessionName, session: sessions.at(-1)};
+  return {filepath, fileprefix, folderStructure, sessionName, session: activeObservatronSession(sessions)};
 }
 
 function outputFilename(name, extension, {filepath, fileprefix, folderStructure, sessionName, session} = currentOutput()) {

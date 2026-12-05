@@ -51,6 +51,11 @@
             if (action.drag) {
                 for (const [label, value] of actionDragDetails(action)) if (value) addDetail(label, value);
             } else if (action.selectors?.length) addDetail('Locator', action.selectors.join(' → '));
+            if (action.input) {
+                const {state, value, truncated} = action.input;
+                if (state === 'retained') addDetail('Final value', JSON.stringify(value) + (truncated ? ' (truncated)' : ''));
+                else addDetail('Value', state === 'omitted' ? 'Sensitive field' : 'Capture turned off');
+            }
             if (action.x !== undefined) addDetail('Scroll position', `${action.x}, ${action.y} px`);
             if (action.width !== undefined) addDetail('Viewport', `${action.width} × ${action.height} px`);
             return row;

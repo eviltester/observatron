@@ -3,6 +3,9 @@ const overview = document.querySelector('.overview');
 const errorMessage = el('error');
 const detail = el('detail');
 const eventDetail = el('event-detail');
+const eventList = el('events');
+const eventLayout = el('session-events');
+const compactEventLayout = matchMedia('(max-width: 760px)');
 const filters = el('filters');
 const pairingDialog = el('pairing-dialog');
 const pairingStatus = el('pairing-status');
@@ -129,9 +132,15 @@ const storageSize = bytes => {
     const format = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
     return bytes < 1024 ** 2 ? format.format(bytes / 1024) + ' KiB' : format.format(bytes / 1024 ** 2) + ' MiB';
 };
-const sessionState = state => ({recording: 'Syncing', paused: 'Sync paused', finished: 'Finished'})[state] || state;
+const sessionState = session => {
+    if (session.state === 'recording') {
+        const online = session.syncHealth?.online ?? session.syncOnline;
+        return online === true ? 'Syncing' : online === false ? 'Extension offline' : 'Waiting for check-in';
+    }
+    return ({paused: 'Sync paused', finished: 'Finished'})[session.state] || session.state;
+};
 const sessionDates = ({startedAt, endedAt}) => [startedAt && 'Started ' + moment(startedAt), endedAt && 'Finished ' + moment(endedAt)].filter(Boolean);
-const sessionTiming = session => [session.state !== 'finished' || !session.endedAt ? sessionState(session.state) : undefined,
+const sessionTiming = session => [session.state !== 'finished' || !session.endedAt ? sessionState(session) : undefined,
     ...sessionDates(session)].filter(Boolean);
 const eventLink = (session, id) => '/session/' + encodeURIComponent(session) + '?' + new URLSearchParams({event: id});
 const isCheckpoint = event => event.kind === 'note' && event.data.type === 'checkpoint';
@@ -320,6 +329,7 @@ async function loadSession() {
         : 'This session has no captured entries yet.';
     el('delete').hidden = session.state !== 'finished';
     el('archive').hidden = session.state !== 'finished';
+    el('stop-session').hidden = !['recording', 'paused'].includes(session.state);
     renderSyncHealth(session);
     renderProxyStatus(session.proxyCapture);
     const totals = el('session-totals');
@@ -448,14 +458,15 @@ async function loadEvents(append = false) {
 async function renderEventResults(result, append, emptyText, forward) {
     currentEvents = append ? [...currentEvents, ...result.events] : result.events;
     next = result.next;
-    const list = el('events');
-    list.replaceChildren();
+    const detailFocus = eventDetail.contains(document.activeElement) ? document.activeElement : undefined;
+    eventList.replaceChildren();
     el('empty').hidden = currentEvents.length > 0;
     el('empty').textContent = emptyText;
     el('more').hidden = !next;
     el('more').textContent = forward ? 'Load later events' : 'Load older events';
     for (const event of currentEvents) {
-        const li = element(list, 'li');
+        const li = element(eventList, 'li');
+        li.dataset.eventId = event.id;
         if (view === 'notes') {
             const checkbox = element(li, 'input');
             checkbox.type = 'checkbox';
@@ -474,20 +485,37 @@ async function renderEventResults(result, append, emptyText, forward) {
         }
         const button = element(li, 'button');
         button.type = 'button';
+        button.setAttribute('aria-controls', eventDetail.id);
         button.setAttribute('aria-pressed', String(selectedEvent?.id === event.id));
         const label = isCheckpoint(event) ? 'Checkpoint' : labels[event.kind] || event.kind;
         element(button, 'small', [event.gap ? event.gap.timestampLabel + ' ' + moment(event.time) : moment(event.time),
             label, event.kind === 'request' && trafficSourceName(event), event.tab].filter(Boolean).join(' · '));
         element(button, 'strong', event.title);
         button.addEventListener('click', () => {
-            list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+            eventList.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
             button.setAttribute('aria-pressed', 'true');
             inspect(event).catch(showError);
+            if (compactEventLayout.matches) {
+                const {top} = eventDetail.getBoundingClientRect();
+                if (top < 0 || top > innerHeight - 48) eventDetail.scrollIntoView({block: 'start'});
+            }
         });
     }
+    positionEventDetail();
+    if (detailFocus?.isConnected && document.activeElement !== detailFocus) detailFocus.focus({preventScroll: true});
     const fresh = currentEvents.find(event => event.id === selectedEvent?.id);
     if (fresh && (refreshSelectedNote || JSON.stringify(fresh) !== JSON.stringify(selectedEvent))) await inspect(fresh);
 }
+
+function positionEventDetail() {
+    const row = compactEventLayout.matches && !eventDetail.hidden && selectedEvent
+        ? [...eventList.children].find(item => item.dataset.eventId === selectedEvent.id)
+        : undefined;
+    const parent = row ?? eventLayout;
+    if (eventDetail.parentElement !== parent) parent.append(eventDetail);
+}
+
+compactEventLayout.addEventListener('change', positionEventDetail);
 
 async function selectView(value, checkpoint) {
     view = value;
@@ -751,11 +779,14 @@ function renderCaptureGap(event) {
 }
 
 async function inspect(event) {
+    const openingDifferentEvent = selectedEvent?.id !== event.id;
     selectedEvent = event;
     refreshSelectedNote = false;
     const request = ++selectionVersion;
     eventDetail.hidden = false;
+    positionEventDetail();
     eventDetail.replaceChildren();
+    if (openingDifferentEvent) eventDetail.scrollTop = 0;
     element(eventDetail, 'h3', event.title);
     if (event.kind === 'capture-gap') { renderCaptureGap(event); return; }
     element(eventDetail, 'small', moment(event.time) + (event.tab ? ' · ' + event.tab : ''));
@@ -797,6 +828,25 @@ async function inspect(event) {
             if (!value) continue;
             element(facts, 'dt', label);
             element(facts, 'dd', value);
+        }
+        return;
+    }
+    if (event.kind === 'action' && ['input', 'input-change'].includes(event.data.kind)) {
+        const {kind, pageUrl, frameUrl, selectors, input} = event.data;
+        const facts = element(eventDetail, 'dl');
+        for (const [label, value] of [['Page', pageUrl], ['Frame', frameUrl], ['Locator', selectors?.join(' → ')]]) {
+            if (!value) continue;
+            element(facts, 'dt', label);
+            element(facts, 'dd', value);
+        }
+        if (kind === 'input') element(eventDetail, 'p', 'An edit occurred. This event records the field and time.');
+        else if (input?.state === 'retained') {
+            element(eventDetail, 'h4', 'Final value' + (input.truncated ? ' (truncated)' : ''));
+            element(eventDetail, 'pre', JSON.stringify(input.value, null, 2));
+        } else {
+            element(eventDetail, 'p', input?.state === 'omitted'
+                ? 'Observatron omitted the value for this sensitive field.'
+                : 'Input value capture was turned off in Observatron Options.');
         }
         return;
     }
@@ -1057,6 +1107,16 @@ el('select-notes').addEventListener('change', () => {
     excludedNotes.clear();
     setSelection();
     loadEvents().catch(showError);
+});
+el('stop-session').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    showError();
+    try {
+        await api(path('/end'), {method: 'POST'});
+        await loadSession();
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
 });
 el('delete').addEventListener('click', async () => {
     if (!confirm('Delete this completed session and its server evidence?')) return;

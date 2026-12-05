@@ -107,12 +107,23 @@ main { max-width: 1680px; margin: auto; padding: 22px clamp(14px, 3vw, 38px); }
 #filters #match-traffic { width: auto; }
 #report-tools { padding-bottom: 14px; }
 .events-layout { display: grid; gap: 14px; }
-.events-layout:has(.event-detail:not([hidden])) { grid-template-columns: minmax(235px, 1fr) minmax(0, 1fr); }
+.events-layout:has(> .event-detail:not([hidden])) { grid-template-columns: minmax(235px, 1fr) minmax(0, 1fr); }
 #events { list-style: none; padding: 0; margin: 0 0 8px; min-width: 0; }
-#events li { display: flex; align-items: start; gap: 6px; border-top: 1px solid var(--line); padding: 3px 0; }
-#events li > button { border: 0; text-align: start; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-#events strong { display: block; }
-.event-detail { border: 1px solid var(--line); padding: 12px; border-radius: 6px; overflow-wrap: anywhere; align-self: start; min-width: 0; }
+#events > li { display: flex; align-items: start; gap: 6px; border-top: 1px solid var(--line); padding: 3px 0; }
+#events > li > button { border: 0; text-align: start; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#events > li > button strong { display: block; }
+.event-detail {
+    position: sticky;
+    inset-block-start: 14px;
+    max-block-size: calc(100dvh - 28px);
+    overflow: auto;
+    border: 1px solid var(--line);
+    padding: 12px;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+    align-self: start;
+    min-width: 0;
+}
 .event-detail > * + * { margin-top: 9px; }
 .event-detail pre { max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--paper); padding: 8px; }
 .event-detail img, .event-detail video { display: block; max-width: 100%; margin-top: 8px; }
@@ -134,8 +145,11 @@ dialog > * + * { margin-top: 12px; }
 #mcp-tools li span { display: block; }
 #pairing-status { color: var(--muted); }
 @media (max-width: 760px) {
-    .events-layout:has(.event-detail:not([hidden])) { grid-template-columns: 1fr; }
-    .event-detail { grid-row: 1; }
+    .events-layout:has(> .event-detail:not([hidden])) { grid-template-columns: 1fr; }
+    .events-layout > .event-detail { grid-row: 1; }
+    .event-detail { position: static; max-block-size: none; overflow: visible; scroll-margin-block-start: 14px; }
+    #events > li:has(> .event-detail:not([hidden])) { flex-wrap: wrap; }
+    #events > li > .event-detail { flex: 1 0 100%; }
 }
 @media (max-width: 520px) {
     .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

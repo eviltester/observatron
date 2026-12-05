@@ -143,7 +143,7 @@ async function relayBrowserCommand(channel, message) {
                 (action === 'resume_sync' && state === 'paused')) {
                 await queueSyncTransition(() => {
                     if (browserControl !== control) throw new Error('MCP controls are no longer enabled for this page.');
-                    return changeSyncRecording(sessions.at(-1), action.split('_')[0]);
+                    return changeSyncRecording(activeObservatronSession(sessions), action.split('_')[0]);
                 });
             }
             result({result: {state: syncStatus().state}});
@@ -223,6 +223,10 @@ function refreshBrowserChannel() {
             requestBrowserNotes(channel);
         } else if (message.type === 'command') {
             void relayBrowserCommand(channel, message);
+        } else if (message.type === 'session-ended' && channel.pairing === syncPairing) {
+            void acceptServerSessionEnd(message.sessionId, message.endedAt)?.catch(error => {
+                console.warn('Could not end the session in Chrome:', error.message);
+            });
         } else if (message.type === 'note' || message.type === 'notes') {
             const sessionId = message.sessionId ?? message.note?.sessionId;
             void receiveBrowserNotes(channel, sessionId, message.notes ?? [message.note]).then(() => {

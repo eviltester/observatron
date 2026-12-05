@@ -27,9 +27,10 @@ let syncReady;
 let syncTransition = Promise.resolve();
 
 function syncStatus() {
-    const session = sessions.at(-1);
+    const session = activeObservatronSession(sessions);
     const target = sessionSyncTarget(session);
-    const state = target && target.sessionId === syncRecording?.sessionId ? syncRecording.state : target ? 'finished' : undefined;
+    const state = target && target.sessionId === syncRecording?.sessionId ? syncRecording.state
+        : target || sessions.at(-1)?.endedAt ? 'finished' : undefined;
     return {paired: Boolean(syncPairing), origin: syncPairing?.origin, connection: syncConnection, error: syncFailure,
         mcpControlsEnabled: syncMcpControlsEnabled,
         mcpControlsReady: typeof browserChannelReady === 'function' && browserChannelReady(),
@@ -60,8 +61,11 @@ function scheduleSyncHealth() {
         const tabs = [...captureSessions.values()].filter(session => session.syncCapture?.target.sessionId === sessionId &&
             session.syncCapture).length;
         const pending = Object.entries(syncUsage.sessions ?? {}).map(([id, totals]) => ({id, ...totals}));
-        void syncRequest(syncPairing, 'sync-health', {method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({clientId: syncClientId, sessionId, tabs, pending})}).catch(() => {});
+        const pairing = syncPairing;
+        void syncRequest(pairing, 'sync-health', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({clientId: syncClientId, sessionId, tabs, pending})}).then(result => {
+            if (pairing === syncPairing && result.endedAt) return acceptServerSessionEnd(sessionId, result.endedAt);
+        }).catch(() => {});
     }, Math.max(300, 4000 - (Date.now() - syncHealthSentAt)));
 }
 
@@ -251,7 +255,9 @@ async function newSyncTarget(enabled, captureBodies, saveEventFiles) {
 
 async function switchSyncedSession(previous, session) {
     return queueSyncTransition(async () => {
-        if (syncRecording && syncRecording.state !== 'finished' && previous) await changeSyncRecording(previous, 'finish');
+        if (syncRecording && syncRecording.state !== 'finished' && previous) {
+            await changeSyncRecording(previous, 'finish', previous.endedAt);
+        }
         const target = sessionSyncTarget(session);
         if (!target) {
             syncRecording = undefined;
@@ -271,7 +277,7 @@ async function switchSyncedSession(previous, session) {
     });
 }
 
-async function changeSyncRecording(session, action) {
+async function changeSyncRecording(session, action, endedAt = new Date().toISOString()) {
     const target = syncRecording;
     if (!target || sessionSyncTarget(session)?.sessionId !== target.sessionId || target.state === 'finished') return;
     if (action === 'resume' && target.state === 'paused' && syncUsage.bytes >= syncOutboxLimit - syncBatchLimit) {
@@ -279,10 +285,12 @@ async function changeSyncRecording(session, action) {
     }
     const state = action === 'resume' ? 'recording' : action === 'finish' ? 'finished' : 'paused';
     const recording = {...target, state, since: state === 'recording' ? Date.now() : target.since,
-        endedAt: state === 'finished' ? new Date().toISOString() : undefined, gap: undefined};
-    if (!(await writeSyncedSession(session, recording))) throw new Error(syncFailure);
-    syncRecording = recording;
+        endedAt: state === 'finished' ? endedAt : undefined, gap: undefined};
+    if (!(await writeSyncedSession(session, recording))) {
+        throw new Error(syncFailure || 'Chrome could not queue the session status for sync.');
+    }
     await chrome.storage.local.set({[syncStateKey]: recording});
+    syncRecording = recording;
     if (target.gap || state === 'paused') await recordSyncedEvent('capture-gap', {
         title: target.gap || 'Recording paused'
     }, {}, recording);
@@ -294,6 +302,19 @@ async function changeSyncRecording(session, action) {
     if (state !== 'recording') await refreshSyncProxy();
     else if (syncProxyPreferences.enabled) void refreshSyncProxy();
     publishSyncStatus();
+}
+
+function acceptServerSessionEnd(sessionId, endedAt) {
+    if (!sessionId || !Number.isFinite(Date.parse(endedAt))) return;
+    const write = sessionWrite.then(() => {
+        const session = activeObservatronSession(sessions);
+        const target = sessionSyncTarget(session);
+        if (target?.sessionId === sessionId && target.serverId === syncPairing?.serverId) {
+            return endObservatronSession(session.id, endedAt);
+        }
+    });
+    sessionWrite = write.catch(() => {});
+    return write;
 }
 
 async function syncSessionEdit(session) {
@@ -340,7 +361,7 @@ function restoreSessionSync() {
             syncRunId = observatronSyncRun || crypto.randomUUID();
             if (!observatronSyncRun) await chrome.storage.session.set({observatronSyncRun: syncRunId});
             syncUsage = await readSyncUsage();
-            const active = sessions.at(-1);
+            const active = activeObservatronSession(sessions);
             const activeTarget = sessionSyncTarget(active);
             const previousId = syncRecording?.sessionId;
             const recoverActive = activeTarget?.serverId === syncPairing.serverId && activeTarget.sessionId !== previousId;
@@ -431,7 +452,7 @@ async function handleSyncUi(request) {
             if (status.state === 'recording') return;
             if (!status.canStart) throw new Error('Start a new session to sync it to the server.');
             if (status.state === 'paused') {
-                await queueSyncTransition(() => changeSyncRecording(sessions.at(-1), 'resume'));
+                await queueSyncTransition(() => changeSyncRecording(activeObservatronSession(sessions), 'resume'));
             } else {
                 await enableCurrentSessionSync(request);
             }
@@ -440,7 +461,7 @@ async function handleSyncUi(request) {
         await write;
     }
     if (['pause', 'resume', 'finish'].includes(request.action)) {
-        await queueSyncTransition(() => changeSyncRecording(sessions.at(-1), request.action));
+        await queueSyncTransition(() => changeSyncRecording(activeObservatronSession(sessions), request.action));
     }
     return {success: true, status: syncStatus()};
 }
@@ -473,12 +494,18 @@ function syncReview(review, tabId, report) {
 }
 
 chrome.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name === syncAlarm) void optionsReady.then(restoreSessionSync).then(() =>
-        Promise.all([flushSyncOutbox(), refreshSyncProxy()]));
+    if (alarm.name === syncAlarm) void optionsReady.then(restoreSessionSync).then(() => {
+        scheduleSyncHealth();
+        return Promise.all([flushSyncOutbox(), refreshSyncProxy()]);
+    });
 });
 
 globalThis.observatronSync = {
     restore: restoreSessionSync, ui: handleSyncUi, newTarget: newSyncTarget, changeSession: switchSyncedSession,
+    async endSession(session, endedAt) {
+        await restoreSessionSync();
+        return queueSyncTransition(() => changeSyncRecording(session, 'finish', endedAt));
+    },
     sessionEdit: syncSessionEdit, notes: syncNotes, target: syncTarget, record: recordSyncedEvent,
     attachment: recordSyncedAttachment, reviewChanges: syncReportChanges, review: syncReview, textBody: syncTextBody, redact: syncRedactValue,
     tab: tabId => Number.isInteger(tabId) && syncRunId ? 'Tab ' + tabId + ' · ' + syncRunId.slice(0, 8) : undefined

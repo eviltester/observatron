@@ -252,6 +252,29 @@ test('writes notes directly and relays actions only to a paired browser with con
     const start = await read('run_browser_action', {targetId: availablePage.id, action: 'start_session', session: {label: 'e-primer'}});
     assert.equal(start.state, 'pending');
     assert.equal(JSON.parse((await startCommand)[0].toString()).args.session.label, 'e-primer');
+    const endNotice = once(socket, 'message');
+    const ended = await read('end_session', {sessionId});
+    assert.equal(ended.state, 'finished');
+    assert.deepEqual(JSON.parse((await endNotice)[0].toString()), {type: 'session-ended', sessionId, endedAt: ended.endedAt});
+    assert.equal((await sendEvents([{...session, sequence: 11}, {sessionId, id: 'pending-action', kind: 'action',
+        sequence: 12, time: Date.now(), data: {title: 'Pending browser action'}}])).status, 200);
+    const afterUpload = await read('get_session', {sessionId});
+    assert.equal(afterUpload.state, 'finished');
+    assert.equal(afterUpload.endedAt, ended.endedAt);
+    assert.equal(afterUpload.totals.action, 1);
+    const heartbeat = await post('sync-health', {Authorization: 'Bearer ' + pairingKey}, {
+        clientId: browserId, sessionId, tabs: 0, pending: []
+    });
+    assert.equal((await heartbeat.json()).endedAt, ended.endedAt);
+
+    const orphanId = randomUUID();
+    assert.equal((await sendEvents([{...session, id: orphanId, sessionId: orphanId}])).status, 200);
+    assert.equal((await post('sessions/' + orphanId + '/end', origin)).status, 401);
+    const firstStop = await post('sessions/' + orphanId + '/end', dashboard);
+    assert.equal(firstStop.status, 200);
+    const stopped = await firstStop.json();
+    assert.equal(stopped.state, 'finished');
+    assert.equal((await read('end_session', {sessionId: orphanId})).endedAt, stopped.endedAt);
     socket.close();
 });
 

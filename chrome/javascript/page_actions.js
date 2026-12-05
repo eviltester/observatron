@@ -10,11 +10,16 @@ const recordPageAction = (() => {
     let settingsChanged = false;
     let historyLimit;
     let syncState;
+    let captureInputValues = false;
+    let editedFields = new WeakSet();
+    const sensitiveFields = new WeakSet();
+    const inputValueLimit = 2048;
 
     function applySettings() {
         enabled = historyLimit !== 0 || syncState === 'recording';
         if (!enabled) {
             pointerDrag = nativeDrag = undefined;
+            editedFields = new WeakSet();
             pending.clear();
             clearTimeout(flushTimer);
             flushTimer = undefined;
@@ -24,13 +29,17 @@ const recordPageAction = (() => {
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local' || !(changes.observatron || changes.observatronSyncRecording)) return;
         settingsChanged = true;
-        if (changes.observatron) historyLimit = changes.observatron.newValue?.actionsHistoryLimit;
+        if (changes.observatron) {
+            historyLimit = changes.observatron.newValue?.actionsHistoryLimit;
+            captureInputValues = changes.observatron.newValue?.captureActionInputValues === true;
+        }
         if (changes.observatronSyncRecording) syncState = changes.observatronSyncRecording.newValue?.state;
         applySettings();
     });
     chrome.storage.local.get(['observatron', 'observatronSyncRecording']).then(({observatron, observatronSyncRecording}) => {
         if (!settingsChanged) {
             historyLimit = observatron?.actionsHistoryLimit;
+            captureInputValues = observatron?.captureActionInputValues === true;
             syncState = observatronSyncRecording?.state;
             applySettings();
         }
@@ -78,6 +87,29 @@ const recordPageAction = (() => {
     const point = event => ({x: event.clientX, y: event.clientY});
     const exceedsThreshold = (start, event) => Math.hypot(event.clientX - start.x, event.clientY - start.y) >= dragThreshold;
     const passiveCapture = {capture: true, passive: true};
+
+    function inputField(element) {
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(element?.tagName)) return element;
+        if (!element?.isContentEditable) return;
+        while (element.parentElement?.isContentEditable) element = element.parentElement;
+        return element;
+    }
+
+    function isSensitiveField(field) {
+        const hints = ['id', 'name', 'aria-label', 'autocomplete'].map(name => field.getAttribute(name)).join(' ');
+        return sensitiveFields.has(field) || ['password', 'file', 'hidden'].includes(field.type) ||
+            /pass(?:word|wd|phrase|code)|one[-_ ]?time|(?:^|[^a-z])(?:pwd|otp|pin|cvv|cvc|cc-)|credit[-_ ]?card|card[-_ ]?number|security[-_ ]?code|token|secret|api[-_ ]?key/i.test(hints);
+    }
+
+    function inputChange(field) {
+        if (isSensitiveField(field)) return {state: 'omitted'};
+        if (!captureInputValues) return {state: 'disabled'};
+        if (['checkbox', 'radio'].includes(field.type)) return {state: 'retained', value: field.checked};
+        const value = field.multiple && field.tagName === 'SELECT'
+            ? [...field.selectedOptions].map(option => option.value).join('\n')
+            : field.value ?? field.textContent;
+        return {state: 'retained', value: value.slice(0, inputValueLimit), truncated: value.length > inputValueLimit};
+    }
 
     function dragSource(event) {
         const element = eventElement(event);
@@ -149,7 +181,26 @@ const recordPageAction = (() => {
     }, passiveCapture);
 
     window.addEventListener('dblclick', event => record('double-click', event, eventElement(event)), true);
-    window.addEventListener('input', event => record('input', event, eventElement(event)), true);
+    window.addEventListener('input', event => {
+        const element = eventElement(event);
+        const field = inputField(element);
+        if (enabled && event.isTrusted && field) {
+            editedFields.add(field);
+            if (isSensitiveField(field)) sensitiveFields.add(field);
+        }
+        record('input', event, field || element);
+    }, true);
+    window.addEventListener('change', event => {
+        const field = inputField(eventElement(event));
+        if (!enabled || !event.isTrusted || !field) return;
+        editedFields.delete(field);
+        record('input-change', event, field, {input: inputChange(field)});
+    }, true);
+    window.addEventListener('focusout', event => {
+        const field = inputField(eventElement(event));
+        if (!enabled || !event.isTrusted || !field || field.contains(event.relatedTarget) || !editedFields.delete(field)) return;
+        record('input-change', event, field, {input: inputChange(field)});
+    }, true);
     window.addEventListener('scroll', event => {
         const element = event.target === document ? document.scrollingElement : eventElement(event);
         record('scroll', event, element, {x: Math.round(element?.scrollLeft ?? window.scrollX),

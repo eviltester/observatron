@@ -12,7 +12,7 @@ const regionRecordingRequestKey = tabId => `observatron-region-recording:${tabId
 const noteLaunchPageKey = tabId => `observatron-note-launch:${tabId}`;
 const actionsHistoryKeyPrefix = 'observatron-action:';
 const pageActionLabels = {click: 'Click', 'double-click': 'Double-click', drag: 'Drag and drop',
-    input: 'Input', scroll: 'Scroll', resize: 'Resize'};
+    input: 'Input', 'input-change': 'Input changed', scroll: 'Scroll', resize: 'Resize'};
 
 function actionDragDetails({selectors, drag}) {
     if (!drag) return [];

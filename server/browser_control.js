@@ -113,6 +113,13 @@ export function createBrowserControl({authenticate, readNotes}) {
                 return [{...target, browserId: settings?.browserId, actions}];
             });
         },
+        notifySessionEnded(sessionId, endedAt) {
+            for (const [socket, client] of clients) {
+                if (client.target?.sessionId === sessionId || client.watching.has(sessionId)) {
+                    send(socket, {type: 'session-ended', sessionId, endedAt});
+                }
+            }
+        },
         options({browserId}) {
             const browsers = [...clients.values()].flatMap(({settings}) => settings && (!browserId || settings.browserId === browserId)
                 ? [settings] : []);

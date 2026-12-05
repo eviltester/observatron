@@ -47,6 +47,7 @@ const showPanelView = (() => {
         targetPage.hidden = ['options-container', 'report-panel', 'actions-history-panel'].includes(panel.id);
         if (current.id === 'report-tab') clearReportScreenshots();
         if (panel.id === 'report-panel') updateReportView();
+        if (panel.id === 'ai-prompts-panel') void aiPrompts.load();
         window.scrollTo(0, 0);
         selected.focus({preventScroll: true});
         return true;
@@ -84,6 +85,7 @@ let shownTargetWindowId;
 let shownPanelTab;
 let panelScopeOptions;
 const panelTargetObservers = new Set();
+panelTargetObservers.add(aiPrompts.refreshFields);
 const targetPageLink = document.getElementById('target-page-url');
 const targetPageCopy = document.getElementById('copy-target-page-url');
 const targetPageNote = document.getElementById('create-target-page-note');
@@ -657,11 +659,18 @@ async function activeElementForPanel(tab) {
     return element;
 }
 
+const missingPanelReplies = {
+    capturePanelElementScreenshot: 'Observatron did not confirm the element screenshot. Reload the extension and try again.',
+    endSession: 'The Observatron background worker did not confirm the session ended. Reload Observatron in chrome://extensions, then try End Session again.'
+};
+
 async function sendPanelAction(method, tab, details = {}) {
-    const noResponse = method === 'capturePanelElementScreenshot'
-        ? 'Observatron did not confirm the element screenshot. Reload the extension and try again.' : undefined;
+    const noResponse = Object.hasOwn(missingPanelReplies, method) ? missingPanelReplies[method] : undefined;
     const response = await chrome.runtime.sendMessage({method, tabId: tab?.id, pageUrl: tab?.url, ...details})
-        .catch(error => { throw new Error(noResponse || error.message); });
+        .catch(error => {
+            if (method === 'endSession' && error.message) throw new Error(`${noResponse} Chrome reported “${error.message}”`);
+            throw new Error(noResponse || error.message);
+        });
     if (!response?.success) throw new Error(response?.error || noResponse || 'Observatron could not complete this action.');
     return response;
 }
@@ -1057,20 +1066,25 @@ sessionEnableSync.addEventListener('change', () => {
 const sessionFilter = document.getElementById('sessionFilter');
 const sessionError = document.getElementById('sessionNameError');
 const saveSessionButton = document.getElementById('saveSessionName');
+const endSessionButton = document.getElementById('endSession');
 let sessionOptions = getDefaultOptions();
 let knownSessions = [];
+let endingSession = false;
 let sessionFormMode;
 let sessionPreviewTimer;
 registerPanelAction('open-session-sync-dashboard', () => openLocalServer());
 registerPanelAction('open-report-sync-dashboard', () => openLocalServer());
 
 function updateSessionDisplay() {
-    const current = knownSessions.at(-1);
+    const current = activeObservatronSession(knownSessions);
+    const latest = knownSessions.at(-1);
     const {filepath, folderStructure, sessionName} = sessionOptions;
     const state = document.getElementById('session-state');
-    const label = current ? `Active session · ${current.name}` : 'No active session';
+    const label = current ? `Active session · ${current.name}`
+        : latest?.endedAt ? `Session ended · ${latest.name}` : 'No active session';
     if (state.textContent !== label) state.textContent = label;
     state.toggleAttribute('data-active', Boolean(current));
+    endSessionButton.disabled = endingSession || !current;
     document.getElementById('sessionPath').textContent =
         getSessionFolder(filepath, current?.name ?? sessionName, folderStructure, current?.startDate);
     const environment = document.getElementById('sessionEnvironment');
@@ -1080,6 +1094,8 @@ function updateSessionDisplay() {
     charter.textContent = current?.charter ?? '';
     charter.hidden = !current?.charter;
     sessionFilter.options[1].disabled = !current;
+    if (!current && sessionFilter.value === 'current') sessionFilter.value = 'all';
+    aiPrompts.refreshFields();
 }
 
 function sessionEnvironmentLines(session) {
@@ -1151,6 +1167,32 @@ function closeSessionForm() {
 }
 
 document.getElementById('newSession').addEventListener('click', () => showSessionForm('new'));
+endSessionButton.addEventListener('click', async () => {
+    const session = activeObservatronSession(knownSessions);
+    if (!session || endingSession) return;
+    const warning = warningForAction(endSessionButton);
+    warning.clearWarning();
+    endingSession = true;
+    updateSessionDisplay();
+    try {
+        const {sessions} = await sendPanelAction('endSession', undefined, {sessionId: session.id});
+        knownSessions = sessions;
+        updateSessionDisplay();
+        filterAndRenderNotes();
+    } catch (error) {
+        const saved = await chrome.storage.local.get('observatron_sessions').catch(() => undefined);
+        if (saved?.observatron_sessions) knownSessions = saved.observatron_sessions;
+        if (knownSessions.some(item => item.id === session.id && item.endedAt)) {
+            updateSessionDisplay();
+            filterAndRenderNotes();
+        } else {
+            warning.showWarning(`Could not end ${session.name}. ${error.message}`);
+        }
+    } finally {
+        endingSession = false;
+        updateSessionDisplay();
+    }
+});
 document.getElementById('editSessionName').addEventListener('click', () => showSessionForm(knownSessions.length ? 'charter' : 'legacy'));
 document.getElementById('cancelSessionEdit').addEventListener('click', closeSessionForm);
 sessionHistory.addEventListener('change', () => fillSessionEditor(knownSessions.find(session => session.id === sessionHistory.value)));
@@ -1254,7 +1296,7 @@ function filterAndRenderNotes() {
     let filteredNotes = allNotes;
 
     if (sessionFilter.value === 'current') {
-        const active = knownSessions.at(-1);
+        const active = activeObservatronSession(knownSessions);
         if (active) filteredNotes = filteredNotes.filter(note => note.sessionId === active.id);
     }
 

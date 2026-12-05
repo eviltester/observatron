@@ -165,6 +165,8 @@ Each session page shows **Sync health** with the last successful upload, the ext
 
 Session pages label when a session started and when it finished. Capture gaps show when Chrome lost capture or when the proxy detected an error. Observatron shows a duration when it recorded recovery. Otherwise it shows the next relevant captured request or the time remaining before the session finished, when available.
 
+Use **End Session** in the Observatron panel to end the current session. In the server dashboard, **Stop Session** ends the selected session even if its Chrome profile is offline or has moved on to another session. Pending uploads remain eligible to sync. The read-write MCP tool `end_session` has the same server-side behavior.
+
 Open a session’s **Triage** view to see open bugs and grouped HTTP failures, console errors and warnings, review findings, and monitor findings. Filter the groups by category or text, then expand a group for links to the individual timeline entries.
 
 Save a note such as `* before checkout` to mark a checkpoint. In the synced session, open **Checkpoints**, select the note, and choose **Show activity since this note**. The timeline starts just after the checkpoint and shows activity from its original tab when available. Choose **Show full timeline** to return to the session timeline.
@@ -188,6 +190,18 @@ To let the MCP client trigger browser actions, keep **Enable MCP controls** sele
 MCP follows the active monitored tab. `list_browser_controls` supplies the target ID and supported actions. The target changes when the page, tab, or session changes. MCP can start a new synced session or change Options before session syncing begins. Open the Observatron side panel for actions that use it, such as recordings and reviews. `run_browser_action` returns a command ID, and `get_browser_command` reports its result.
 
 Supported browser actions include screenshots and saved pages, region and element recordings, page reviews, live monitors, the HUD, observation, and session management. Region capture asks you to drag on the page. Element capture uses your last clicked element or the DevTools selection. Click the Observatron toolbar icon on the target tab to grant Chrome's video capture access. Pass `saveWithNote` when starting a recording to add the file to the browser note draft when it is saved. To create a server note with the recording instead, find the completed attachment in the session timeline and pass its event ID in `attachmentIds`. [Chrome tab capture](https://developer.chrome.com/docs/extensions/reference/api/tabCapture)
+
+### AI Prompts
+
+Open **AI Prompts** in the Observatron sidebar or the **Test Observatron** DevTools panel. Expand a prompt to read its Markdown and edit the values for the next copy, or use **Copy prompt** directly from the list. Paste the prompt into an AI client connected to Observatron's read-write MCP. Prompts that drive the test page also use Chrome DevTools MCP.
+
+Copy fills in the current hostname, the full page URL including the query string and fragment, and the active session's saved charter. Edits in any expanded prompt apply to the next prompt you copy that uses those fields. A successful copy clears the overrides it used. **Reset fields** restores the defaults before copying.
+
+The [bundled Markdown prompts](chrome/prompts) cover exploratory testing, focused feature testing, reconnaissance, specification-based testing, pair testing, coaching, and session wrap-up. Several testing prompts adapt the [TrowserKit examples](https://github.com/Trowser/Trowser/tree/main/trowserkit) to record test progress and bug evidence directly in Observatron. **Finish exploratory session** turns the notes and evidence already in a session into a handoff with follow-up actions and suggested charters.
+
+**Adversarial exploratory testing** compares a working workflow with edge cases and saves reproducible bugs with screenshots. It adapts the before-and-after checks and evidence-driven reporting from the [Browserbase UI testing skill](https://github.com/browserbase/skills/blob/main/skills/ui-test/SKILL.md).
+
+**Start a new session** appears first, followed by **Finish exploratory session**. Expand the start prompt to fill in the new session name before copying. The prompt asks the agent to verify both MCP connections, close open notes in the outgoing session, finish its capture, and verify the new synced session.
 
 ### Capture traffic with mitmproxy
 
@@ -393,6 +407,8 @@ Copyright 2019-2025 Compendium Developments Ltd, Alan Richardson
 ## Actions History
 
 Open **Actions History** to see recent clicks, double-clicks, drags, input changes, scrolls, and resizes across observed tabs. Entries show the time, page URL, and CSS locator when an element is involved. Each action also records the originating tab ID, so separate tabs on the same URL can be distinguished. Actions inside a frame also show its URL. A drag is recorded as a single entry with start and end coordinates and the available source and destination locators. Rapid input, scroll, and resize events are grouped, and input entries identify the field. Use **Older** and **Newer** to browse the timeline.
+
+**Input** marks an edit. **Input changed** marks a browser change event or an edited field losing focus. Under **Options → Actions History**, enable **Include final input values in Actions History and synced sessions** to save the final value with future **Input changed** events and see it in the server timeline. Observatron omits values from password and file inputs and fields it recognizes as credentials. The setting is off by default.
 
 The history runs on observed domains independently of file logging and keeps recent actions in memory across tabs, including after a tab closes. It automatically drops the oldest actions as Chrome session storage fills, leaving 10% of the quota available for monitors and reports. **Options → Actions History** shows current storage use and estimates how many more actions fit, based on the average size of the recorded actions. Leave **Maximum actions across tabs** blank for automatic capacity, set a lower limit, or enter zero to turn off and clear the history. Reloading the extension or restarting Chrome also clears the history.
 

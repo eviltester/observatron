@@ -4,7 +4,7 @@ const actionsHistoryPageSize = 50;
 let actionsHistoryOperation = Promise.resolve();
 let actionsHistoryKeys;
 let actionsHistorySequence = 0;
-const pageActionKinds = new Set(['click', 'double-click', 'drag', 'input', 'scroll', 'resize']);
+const pageActionKinds = new Set(['click', 'double-click', 'drag', 'input', 'input-change', 'scroll', 'resize']);
 
 function withActionsHistory(edit) {
     const operation = actionsHistoryOperation.then(async () => {
@@ -121,6 +121,16 @@ async function recordActionsHistory(entries, sender) {
         if (!mainFrame) Object.assign(action, {frameUrl: url, frameId: sender.frameId});
         const {selectors, x, y, width, height} = entry;
         if (validActionSelectors(selectors)) action.selectors = selectors;
+        if (entry.kind === 'input-change') {
+            const {state, value, truncated} = entry.input ?? {};
+            if (state === 'omitted') action.input = {state};
+            else if (state !== 'retained' || options.captureActionInputValues !== true) action.input = {state: 'disabled'};
+            else if (typeof value === 'boolean') action.input = {state, value};
+            else if (typeof value === 'string') {
+                action.input = {state, value: globalThis.observatronSyncRedaction.syncRedactText(value.slice(0, 2048)),
+                    truncated: truncated === true || value.length > 2048};
+            }
+        }
         if (entry.kind === 'drag') {
             const {start, end, targetSelectors, cancelled} = entry.drag ?? {};
             if (![start, end].every(point => Number.isFinite(point?.x) && Number.isFinite(point?.y))) return [];

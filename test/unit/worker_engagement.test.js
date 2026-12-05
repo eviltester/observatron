@@ -14,6 +14,8 @@ const noteSource = readFileSync(resolve(scripts, 'note_parser.js'), 'utf8')
 const menuSource = readFileSync(resolve(scripts, 'context_menu.js'), 'utf8')
 const filenamesSource = readFileSync(resolve(scripts, 'filenames.js'), 'utf8')
 const actionsHistorySource = readFileSync(resolve(scripts, 'actions_history.js'), 'utf8')
+const pageActionsSource = readFileSync(resolve(scripts, 'page_actions.js'), 'utf8')
+const syncRedactionSource = readFileSync(resolve(scripts, 'sync_redaction.js'), 'utf8')
 const captureReportSource = readFileSync(resolve(scripts, 'capture_report.js'), 'utf8')
 const recentActivitySource = readFileSync(resolve(scripts, 'recent_activity.js'), 'utf8')
 
@@ -49,6 +51,7 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
   runInContext(menuSource, context)
   runInContext(filenamesSource, context)
   runInContext(actionsHistorySource, context)
+  runInContext(syncRedactionSource, context)
   runInContext(captureReportSource, context)
   runInContext(recentActivitySource, context)
   runInContext(workerSource, context)
@@ -56,6 +59,41 @@ function startWorker(storage, restore = Promise.resolve(storage)) {
 }
 
 describe('worker engagement', () => {
+  it('ends the active session and starts fresh without discarding history', async () => {
+    const storage = {observatron: {engaged: false}, observatron_sessions: [{id: 'old', name: 'old', charter: 'Original'}]}
+    const {context} = startWorker(storage)
+    await runInContext('optionsReady', context)
+    await expect(runInContext("endObservatronSession('another')", context)).rejects.toThrow(/active session changed/i)
+    await runInContext("endObservatronSession('old', '2026-12-05T12:00:00.000Z')", context)
+    expect(storage.observatron_sessions).toEqual([
+      {id: 'old', name: 'old', charter: 'Original', endedAt: '2026-12-05T12:00:00.000Z'}
+    ])
+    expect(runInContext('currentOutput().session', context)).toBeUndefined()
+    await runInContext("saveSession({method: 'startSession', label: 'follow up', charter: 'Recheck the fix'})", context)
+    expect(storage.observatron_sessions).toHaveLength(2)
+    expect(runInContext('currentOutput().session.charter', context)).toBe('Recheck the fix')
+  })
+
+  it('reports the reason End Session failed and confirms a safe retry from the panel', async () => {
+    const session = {id: 'active', name: 'Active'}
+    const storage = {observatron_sessions: [session]}
+    const {chrome, context} = startWorker(storage)
+    const endSession = vi.fn().mockRejectedValueOnce(new Error('The offline queue reached 512 MiB.'))
+    context.observatronSync = {restore: vi.fn(), endSession}
+    const listener = chrome.runtime.onMessage.addListener.mock.calls[0][0]
+    const sender = {url: chrome.runtime.getURL('sidepanel/sidepanel.html')}
+    const clickEnd = () => new Promise(resolve => {
+      expect(listener({method: 'endSession', sessionId: 'active'}, sender, resolve)).toBe(true)
+    })
+
+    await expect(clickEnd()).resolves.toEqual({error: 'The offline queue reached 512 MiB.'})
+    expect(storage.observatron_sessions).toEqual([session])
+    const ended = await clickEnd()
+    expect(ended).toEqual({success: true, sessions: [{...session, endedAt: expect.any(String)}]})
+    await expect(clickEnd()).resolves.toEqual(ended)
+    expect(endSession).toHaveBeenCalledTimes(2)
+  })
+
   it('validates remote settings and preserves concurrent option edits', async () => {
     const storage = {observatron: {onClickEvents: false}}
     const {context} = startWorker(storage)
@@ -297,6 +335,74 @@ it('distinguishes tabs on the same page and keeps the newest actions without fil
   await record([{kind: 'click', url: page, time: 60}])
   await vi.waitFor(() => expect(Object.keys(values)).toHaveLength(0))
   expect((await read()).total).toBe(0)
+})
+
+it('records one final change per commit, strips sensitive values and syncs the safe data', async () => {
+  const page = 'https://example.test/form'
+  const settings = {observedDomains: 'example.test', captureActionInputValues: true}
+  const {chrome, context} = startWorker({observatron: settings})
+  await runInContext('optionsReady', context)
+  mockActionsHistorySession(chrome, 25_000)
+  const record = vi.fn()
+  const target = {since: 0}
+  context.observatronSync = {target: () => target, record}
+
+  const form = document.createElement('form')
+  form.innerHTML = '<input id="subject"><input id="password" type="password"><input id="agree" type="checkbox">'
+  document.body.append(form)
+  try {
+    const listeners = new Map()
+    const storageListeners = []
+    let sent = Promise.resolve()
+    const pageContext = createContext({
+      window: {addEventListener: (name, handler) => listeners.set(name, handler)},
+      location: {href: page}, performance: {timeOrigin: 0}, setTimeout, clearTimeout,
+      elementCssSelector: field => `#${field.id}`,
+      chrome: {storage: {local: {get: async () => ({observatron: settings})},
+        onChanged: {addListener: handler => storageListeners.push(handler)}},
+      runtime: {sendMessage: ({entries}) => (sent = context.recordActionsHistory(entries,
+        {tab: {id: 42, url: page}, url: page, frameId: 0}))}}
+    })
+    runInContext(pageActionsSource, pageContext)
+    await Promise.resolve()
+    let timeStamp = 0
+    const send = (name, element) => listeners.get(name)({isTrusted: true, timeStamp: ++timeStamp,
+      relatedTarget: null, composedPath: () => [element]})
+    const [subject, password, agree] = form.elements
+    send('focusout', subject)
+    subject.value = 'Test input'
+    send('input', subject)
+    send('change', subject)
+    send('focusout', subject)
+    password.value = 'sample secret'
+    send('input', password)
+    send('focusout', password)
+    agree.checked = false
+    send('change', agree)
+    send('pagehide', form)
+    await sent
+
+    const history = await context.readActionsHistory(0)
+    expect(history.entries.filter(event => event.kind === 'input-change').map(({selectors, input}) => [selectors[0], input])).toEqual([
+      ['#agree', {state: 'retained', value: false}], ['#password', {state: 'omitted'}],
+      ['#subject', {state: 'retained', value: 'Test input', truncated: false}]
+    ])
+    expect(record).toHaveBeenCalledWith('action', expect.objectContaining({kind: 'input-change', tabId: 42,
+      input: {state: 'retained', value: 'Test input', truncated: false}}), expect.objectContaining({tabId: 42}), target)
+    expect(JSON.stringify(record.mock.calls)).not.toContain('sample secret')
+
+    const disabled = {...settings, captureActionInputValues: false}
+    storageListeners[0]({observatron: {newValue: disabled}}, 'local')
+    chrome.storage.onChanged.addListener.mock.calls[0][0]({observatron: {oldValue: settings, newValue: disabled}}, 'local')
+    subject.value = ''
+    send('input', subject)
+    send('focusout', subject)
+    send('pagehide', form)
+    await sent
+    expect((await context.readActionsHistory(0)).entries[0].input).toEqual({state: 'disabled'})
+  } finally {
+    form.remove()
+  }
 })
 
 it('adapts automatic retention to shared session storage pressure and resumes after worker restart', async () => {

@@ -68,8 +68,8 @@ function configureSyncControls(container) {
             sessionId = current.currentSession?.id;
             saveEventFiles.checked = false;
         }
-        eventFiles.hidden = !current.canStart && !current.state;
-        saveEventFiles.disabled = busy || !current.paired;
+        eventFiles.hidden = !current.currentSession || (!current.canStart && !current.state);
+        saveEventFiles.disabled = busy || !current.paired || !current.currentSession;
         if (!busy && current.state) saveEventFiles.checked = current.saveEventFiles === true;
         const available = {start: current.canStart, pause: current.state === 'recording',
             finish: ['recording', 'paused'].includes(current.state), retry: current.paired};

@@ -117,6 +117,7 @@ function titleFor(event) {
     const data = event.data;
     if (event.kind === 'request') return [data.method, data.status, data.url].filter(Boolean).join(' ');
     if (event.kind === 'action' && data.kind === 'drag') return 'Drag and drop';
+    if (event.kind === 'action' && data.kind === 'input-change') return 'Input changed';
     const heading = [data.title, data.filename, data.text, data.message, data.label, data.kind, data.url]
         .find(value => typeof value === 'string' && value.trim());
     return heading?.trim().split('\n')[0].slice(0, 240) || event.kind;
@@ -338,7 +339,13 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                 const existing = getSession.get(sessionId);
                 if (existing?.deleted || getRestored.get(sessionId)) { rejected.add(sessionId); continue; }
                 received.add(sessionId);
-                const data = existing && kind === 'session' ? {...JSON.parse(existing.data), ...payload} : payload;
+                const prior = existing && kind === 'session' ? JSON.parse(existing.data) : undefined;
+                const data = prior ? {...prior, ...payload} : payload;
+                if (prior?.endedByServer) {
+                    data.state = 'finished';
+                    data.endedAt = prior.endedAt;
+                    data.endedByServer = true;
+                }
                 if (kind === 'session') {
                     db.prepare(`INSERT INTO sessions (id, sequence, data) VALUES (?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence, data=excluded.data
@@ -621,6 +628,19 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
         if (archiving.has(sessionId)) fail(409, 'Wait for the session archive operation to finish.');
     }
 
+    async function endServerSession({sessionId}) {
+        requireWritableMcpSession(sessionId);
+        const session = readSession(sessionId);
+        if (session.state !== 'finished') {
+            const endedAt = new Date().toISOString();
+            const data = {...session, state: 'finished', endedAt, endedByServer: true};
+            db.prepare('UPDATE sessions SET data = ? WHERE id = ?').run(JSON.stringify(data), sessionId);
+            browserControl.notifySessionEnded(sessionId, endedAt);
+        }
+        await proxyCapture.stopSession(sessionId);
+        return describeSession(sessionId);
+    }
+
     function createMcpNote({sessionId, text, type, pageUrl, tab, attachmentIds = [], requestId = randomUUID()}) {
         requireWritableMcpSession(sessionId);
         const id = 'note-' + requestId;
@@ -737,6 +757,7 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
     }, {
         createNote: createMcpNote,
         updateNote: updateMcpNote,
+        endSession: endServerSession,
         targets: ({sessionId}) => ({targets: browserControl.targets(sessionId), actions: browserActions}),
         options: browserControl.options,
         run: browserControl.run,
@@ -1034,7 +1055,11 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (method === 'GET' && pathname === '/api/v1/status' && bearer) return json(response, {serverId: config.serverId, chunkSize});
             if (method === 'POST' && pathname === '/api/v1/events' && bearer) return json(response, ingest((await readJson(request))?.events));
             if (method === 'POST' && pathname === '/api/v1/sync-health' && bearer) {
-                return json(response, syncHealth.heartbeat(await readJson(request, 128 * 1024)));
+                const report = await readJson(request, 128 * 1024);
+                const receipt = syncHealth.heartbeat(report);
+                const row = report.sessionId && getSession.get(report.sessionId);
+                const state = row && !row.deleted ? JSON.parse(row.data) : undefined;
+                return json(response, state?.endedByServer ? {...receipt, endedAt: state.endedAt} : receipt);
             }
             if (method === 'GET' && pathname === '/api/v1/search') return json(response, searchSessions(url.searchParams));
             if (method === 'GET' && pathname === '/api/v1/compare') return json(response, compareSessions(url.searchParams));
@@ -1108,8 +1133,12 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
                     (SELECT count(*) FROM uploads WHERE session_id = sessions.id AND complete = 1) AS evidence,
                     (SELECT max(time) FROM events WHERE session_id = sessions.id AND kind != 'session') AS lastActivity
                     FROM sessions WHERE deleted = 0 ORDER BY json_extract(data, '$.startedAt') DESC`).all()
-                    .map(row => ({...JSON.parse(row.data), id: row.id, bytes: row.attachmentBytes + row.eventBytes,
-                        observations: row.observations, notes: row.notes, evidence: row.evidence, lastActivity: row.lastActivity}));
+                    .map(row => {
+                        const session = JSON.parse(row.data);
+                        return {...session, id: row.id, bytes: row.attachmentBytes + row.eventBytes,
+                            observations: row.observations, notes: row.notes, evidence: row.evidence, lastActivity: row.lastActivity,
+                            syncOnline: session.state === 'recording' ? syncHealth.summary(row.id).online : undefined};
+                    });
                 const stats = await Promise.all(['observatron.sqlite', 'observatron.sqlite-wal', 'observatron.sqlite-shm']
                     .map(name => stat(join(dataDir, name)).catch(() => null)));
                 return json(response, {sessions, pairingReady: Boolean(pairingKey), syncHealth: syncHealth.overview(),
@@ -1121,6 +1150,9 @@ export async function startObservatronServer({port = 37685, dataDir = join(homed
             if (api !== 'api' || version !== 'v1' || collection !== 'sessions' || !uuid.test(sessionId)) fail(404, 'Route not found.');
             if (resource === 'archive' && !id && method === 'POST' && dashboard && localDashboard) {
                 return json(response, await archiveSession(sessionId));
+            }
+            if (resource === 'end' && !id && method === 'POST' && dashboard && localDashboard) {
+                return json(response, await endServerSession({sessionId}));
             }
             const session = readSession(sessionId);
             if (resource === 'proxy' && !id && method === 'POST' && bearer) {

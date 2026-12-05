@@ -445,6 +445,21 @@ body > .panel-action-warning, #target-page > .panel-action-warning { margin-inli
 .report-screenshot { margin: 8px 0; }
 .report-screenshot img { display: block; max-inline-size: 100%; max-block-size: 16rem; object-fit: contain; }
 .report-screenshot figcaption { color: var(--muted); overflow-wrap: anywhere; }
+#ai-prompts-panel { padding: var(--gutter); }
+.ai-prompt-help, .ai-prompt-summary, .ai-prompt-status { color: var(--muted); }
+#ai-prompts-status:empty, .ai-prompt-status:empty { margin: 0; }
+#ai-prompt-list { list-style: none; padding: 0; margin: 0; }
+.ai-prompt { border-block-start: 1px solid var(--line); padding-block: 10px; }
+.ai-prompt-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ai-prompt-title { flex: 1 1 9rem; min-inline-size: 0; margin: 0; overflow-wrap: anywhere; }
+.ai-prompt-overrides { color: var(--accent); }
+.ai-prompt-status[data-error], #ai-prompts-status[data-error] { color: var(--error); }
+.ai-prompt-copy[aria-disabled="true"] { opacity: .55; cursor: default; }
+.ai-prompt-fields { min-inline-size: 0; border: 1px solid var(--line); padding: 8px; margin: 6px 0; }
+.ai-prompt-inputs { display: grid; gap: 6px; margin-block-end: 6px; }
+.ai-prompt-inputs label { display: grid; gap: 3px; min-inline-size: 0; }
+.ai-prompt-inputs input { inline-size: 100%; }
+.ai-prompt-preview { background: var(--toolbar); border: 1px solid var(--line); border-radius: 3px; padding: 8px; }
 #sidepanel-custom-text-size { margin-block-start: 6px; }
 
 @media (max-width: 345px) {

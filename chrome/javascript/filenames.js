@@ -20,6 +20,11 @@ function sessionTime(date) {
     return [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => zeropadDigits(value, 2)).join('-');
 }
 
+function activeObservatronSession(sessions) {
+    const latest = sessions.at(-1);
+    return latest?.endedAt ? undefined : latest;
+}
+
 function nextSessionName(label, now, sessions, legacyName) {
     const startDate = localSessionDate(now);
     const time = sessionTime(now);

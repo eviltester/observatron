@@ -176,6 +176,10 @@ export function createProxyCapture({command = 'mitmdump', store, importStaged, r
 
     return {
         start, status, active: id => runs.has(id),
+        stopSession(id) {
+            const run = runs.get(id);
+            return run ? stopRun(run) : status(id);
+        },
         heartbeat(id, owner) {
             const run = runs.get(id);
             if (run) {

@@ -57,6 +57,8 @@ export function createObservatronMcp(queries, controls) {
             status: z.enum(['open', 'closed']).optional(), closingNote: z.string().trim().max(12000).optional()}, controls.updateNote);
     addWrite('list_browser_controls', 'List the active monitored tab in each paired Chrome profile with MCP controls enabled, with its available actions.',
         {sessionId: sessionId.optional()}, controls.targets, storageHint);
+    addWrite('end_session', 'End a synced session and stop its capture. Works when the browser is offline. The session and existing evidence remain available.',
+        {sessionId}, controls.endSession);
     addWrite('run_browser_action', 'Start an Observatron action on an authorized page. Returns a receipt to check with get_browser_command. Region actions ask the user to select a region.',
         {targetId: z.string().uuid(), action: z.enum(browserActions),
             elementSource: z.enum(['active', 'devtools']).default('active'),

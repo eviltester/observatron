@@ -153,6 +153,7 @@ function getDefaultOptions() {
         onInputChanges: true,
         onClickEvents: true,
         actionsHistoryLimit: null,
+        captureActionInputValues: false,
         reportBrokenLinks: false,
         brokenLinksOutput: 'report',
         reportBrokenLinksTimeoutMs: 10000,
