@@ -217,6 +217,12 @@ With both sources enabled, select **Match requests across sources** in the sessi
 
 The proxy runs while the session is syncing. Pausing or finishing sync clears the Chrome setting and stops the proxy. Check the Local Server settings and the session dashboard for startup and capture errors. Proxy requests come from the regular Chrome profile, so they have no tab ID and appear in all-tab traffic and timeline views. The session’s HTTP text body setting and credential redaction apply to both sources.
 
+### Tools to consider for server integration
+
+- **buttonmash** runs seeded UI exploration with Playwright and exposes a JavaScript API. Observatron could import findings with the run seed and action trace so a tester can revisit them from a session. [buttonmash programmatic API](https://github.com/cj-vana/buttonmash#programmatic-api)
+- **ClickMonkey** explores browser workflows and records steps that can be replayed. Observatron could attach replay logs and screenshots to session findings. [ClickMonkey README](https://github.com/morkeleb/clickmonkey#readme)
+- **assay** runs deterministic QA checks on local web pages and can generate HTML reports with screenshots. Observatron could attach reports to a session for review alongside manual test notes. [assay README](https://github.com/awss1i/assay#readme)
+
 ## Observed Domains
 
 **Options → Observation scope** limits page checks, network monitoring, and page tools to listed hostnames by default. Enter one hostname or hostname fragment per line. The match is case-insensitive and applies anywhere in the hostname, so `eviltester.com` matches `testpages.eviltester.com` while `testpages.eviltester.com` does not match `eviltester.com`. Third-party requests made by an allowed tab are still scanned.
